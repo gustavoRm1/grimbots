@@ -42,18 +42,28 @@ def render_reply(
     *,
     send_text: Callable[[str], Any],
     send_media: Callable[[str, bytes, str], Any],
-    send_buttons: Callable[[list], Any],
+    send_buttons: Callable[[list, Optional[str]], Any],
     react: Callable[[str], Any],
     typing: Callable[[], Any],
     wait: Callable[[float], Any],
     download: Optional[Callable[[AtendimentoIAConfig, str], Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Executa a resposta na ordem do contrato e devolve a ação de checkout."""
+    """Executa a resposta na ordem do contrato e devolve a ação de checkout.
+
+    Quando a API manda botões sem checkout, o teclado vai anexado à última
+    bolha (em vez de uma mensagem genérica separada). Com checkout na
+    resposta, os botões não são reenviados.
+    """
     download = download or download_media
     bubbles = payload.get('bubbles') or []
     delays = payload.get('delays') or []
+    buttons = payload.get('buttons') or []
+    checkout_action = extract_checkout_action(payload)
+    attach_buttons = bool(buttons) and not checkout_action
+    defer_last = attach_buttons and bool(bubbles)
+    bubble_limit = len(bubbles) - 1 if defer_last else len(bubbles)
 
-    for index, bubble in enumerate(bubbles):
+    def emit(index: int, value: Any) -> None:
         raw_delay = delays[index] if index < len(delays) else 0
         try:
             seconds = float(raw_delay)
@@ -61,8 +71,12 @@ def render_reply(
             seconds = 0.0
         wait(max(0.0, seconds))
         typing()
-        if str(bubble).strip():
-            send_text(str(bubble))
+        text = str(value).strip()
+        if text:
+            send_text(text)
+
+    for index in range(bubble_limit):
+        emit(index, bubbles[index])
 
     for item in payload.get('media') or []:
         if not isinstance(item, dict):
@@ -76,9 +90,12 @@ def render_reply(
         except Exception as exc:
             logger.warning(f'⚠️ [Atendimento IA] falha ao enviar mídia {kind}: {exc}')
 
-    buttons = payload.get('buttons') or []
-    if buttons:
-        send_buttons(buttons)
+    if defer_last:
+        last = len(bubbles) - 1
+        emit(last, bubbles[last])
+        send_buttons(buttons, str(bubbles[last]).strip())
+    elif attach_buttons:
+        send_buttons(buttons, None)
 
     reaction = payload.get('reaction')
     if reaction:
@@ -87,4 +104,4 @@ def render_reply(
         except Exception as exc:
             logger.warning(f'⚠️ [Atendimento IA] falha ao reagir: {exc}')
 
-    return extract_checkout_action(payload)
+    return checkout_action

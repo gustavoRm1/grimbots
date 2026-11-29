@@ -1,4 +1,5 @@
 """Roteamento de texto/callback para o Atendimento IA com fallback ao fluxo normal."""
+import json
 from unittest.mock import Mock, patch
 
 from internal_logic.services.atendimento_ia_service import (
@@ -119,17 +120,69 @@ def test_handle_text_opt_out_notifies_and_does_not_call_ai():
 def test_handle_callback_uses_button_text_and_ignores_unknown_callbacks():
     manager = _manager()
     callback = {'id': 'cb1', 'data': 'buy:vit', 'from': {'id': 123, 'first_name': 'João', 'username': 'joao'}}
+    info = {'text': '😈 Vitalício • R$ 24,90', 'action': 'buy:vit', 'offer_id': 'vit', 'amount': 2490}
     with patch.object(flow, 'runtime_config', return_value=_cfg()), \
-         patch.object(flow, 'pop_button_text', return_value='😈 Vitalício • R$ 24,90'), \
+         patch.object(flow, 'pop_button_data', return_value=info), \
          patch.object(flow, 'handle_text', return_value={'processed': True}) as handle:
         assert flow.handle_callback(manager, 7, 'token', {}, 999, callback, Mock()) is True
 
     assert handle.call_args.args[5] == _message('😈 Vitalício • R$ 24,90')
+    assert handle.call_args.kwargs['button_info'] == info
     manager.messenger.answer_callback_query.assert_called_once_with('token', 'cb1')
 
     with patch.object(flow, 'runtime_config', return_value=_cfg()), \
-         patch.object(flow, 'pop_button_text', return_value=None):
+         patch.object(flow, 'pop_button_data', return_value=None):
         assert flow.handle_callback(manager, 7, 'token', {}, 999, callback, Mock()) is False
+
+
+def test_handle_text_uses_button_amount_when_api_omits_action():
+    manager = _manager()
+    payload = {'bubbles': ['gerando pix'], 'delays': [0.0], 'action': None}
+    info = {'text': '🔥 Vitalício • R$ 24,90', 'action': 'buy:vit', 'offer_id': 'vit', 'amount': 2490}
+    text = info['text']
+    with patch.object(flow, 'runtime_config', return_value=_cfg()), \
+         patch.object(flow, 'reply', return_value=payload), \
+         patch.object(flow, 'render_reply', return_value=None), \
+         patch.object(flow, 'consume_reset', return_value=False), \
+         patch.object(flow, '_attach_ai_to_payment'):
+        result = flow.handle_text(
+            manager, 7, 'token', {}, 999, _message(text), Mock(),
+            text_override=text, button_info=info,
+        )
+
+    assert result['checkout'] == {'offer_id': 'vit', 'amount_cents': 2490}
+    assert manager._generate_pix_payment.call_args.kwargs['amount'] == 24.90
+
+
+def test_send_buttons_uses_one_row_per_button_and_bubble_text():
+    manager = _manager()
+    buttons = [
+        {'text': '🔥 Vitalício • R$ 24,90', 'action': 'buy:vit'},
+        {'text': '😈 3 meses • R$ 16,99', 'action': 'buy:m3'},
+    ]
+    with patch.object(flow, 'remember_buttons'):
+        flow._send_buttons(manager, 'tok', 999, 7, buttons, 'veja as opções')
+
+    kwargs = manager.send_telegram_message.call_args.kwargs
+    assert kwargs['buttons'] == [
+        [{'text': '🔥 Vitalício • R$ 24,90', 'callback_data': 'buy:vit'}],
+        [{'text': '😈 3 meses • R$ 16,99', 'callback_data': 'buy:m3'}],
+    ]
+    assert kwargs['message'] == 'veja as opções'
+
+
+def test_remember_buttons_stores_offer_amount_and_reads_legacy_text():
+    conn = Mock()
+    with patch.object(flow, '_redis', return_value=conn):
+        flow.remember_buttons(7, 999, [{
+            'text': 'Vitalício', 'action': 'buy:vit', 'offer_id': 'vit', 'amount': 2490,
+        }])
+        mapping = conn.hset.call_args.kwargs['mapping']
+        assert json.loads(mapping['buy:vit']) == {
+            'text': 'Vitalício', 'action': 'buy:vit', 'offer_id': 'vit', 'amount': 2490,
+        }
+        conn.hget.return_value = 'Vitalício'.encode('utf-8')
+        assert flow.pop_button_text(7, 999, 'buy:vit') == 'Vitalício'
 
 
 def test_should_skip_legacy_ai_step_only_when_service_is_active():
