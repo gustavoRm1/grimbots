@@ -2264,9 +2264,14 @@ window.botConfigApp = function() {
             pending_message: '',
             flow_enabled: false,
             flow_steps: [],
-            flow_start_step_id: null
+            flow_start_step_id: null,
+            ai_enabled: false,
+            ai_base_url: '',
+            ai_bot_id: '',
+            ai_api_key: ''
         },
         new_bot_token: '',
+        ai_health: null,
         showStepModal: false,
         editingStep: null,
         detectedMediaType: null,
@@ -2276,6 +2281,7 @@ window.botConfigApp = function() {
         editingStepIndex: -1,
         _saveMessage: null,
         _saveMessageTimeout: null,
+        ai_health: null,
         async init() {
             // Carregar configuração imediatamente, mesmo na versão temporária
             await this.loadConfig();
@@ -2529,6 +2535,18 @@ window.botConfigApp = function() {
                     }
                 }
                 
+                if (this.config.ai_enabled) {
+                    if (!this.config.ai_base_url || !this.config.ai_base_url.trim()) {
+                        throw new Error('Informe a URL base do Atendimento IA.');
+                    }
+                    if (!this.config.ai_bot_id || !this.config.ai_bot_id.trim()) {
+                        throw new Error('Informe o bot_id do Atendimento IA.');
+                    }
+                    if (!this.config.ai_api_key || !this.config.ai_api_key.trim()) {
+                        throw new Error('Informe a chave de API do Atendimento IA.');
+                    }
+                }
+
                 console.log('✅ Validação frontend passou, enviando para servidor...');
                 
                 const response = await fetch(`/api/bots/${this.bot_id}/config`, {
@@ -2681,6 +2699,17 @@ window.botConfigApp = function() {
                 console.log('✅ Botão de redirecionamento removido. Total:', this.config.redirect_buttons.length);
             }
         },
+        async checkAiHealth() {
+            this.ai_health = { online: false, status: 'loading', detail: '' };
+            try {
+                const response = await fetch(`/api/bots/${this.bot_id}/ai-health`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                this.ai_health = await response.json();
+            } catch (error) {
+                this.ai_health = { online: false, status: 'error', detail: error.message || 'Erro ao consultar' };
+            }
+        },
+
         onFlowToggle() {
             if (this.config.flow_enabled) {
                 this.$nextTick(() => { this.initVisualFlowEditor(); });
@@ -2946,6 +2975,10 @@ window.botConfigApp = function() {
                     this.config.flow_enabled = data.flow_enabled || false;
                     this.config.flow_steps = data.flow_steps || [];
                     this.config.flow_start_step_id = data.flow_start_step_id || null;
+                    this.config.ai_enabled = data.ai_enabled || false;
+                    this.config.ai_base_url = data.ai_base_url || '';
+                    this.config.ai_bot_id = data.ai_bot_id || '';
+                    this.config.ai_api_key = data.ai_api_key || '';
                     this.config.has_meta_pixel = data.has_meta_pixel || false;
                     
                     console.log('✅ Configuração carregada (versão temporária):', {
@@ -3020,6 +3053,9 @@ console.log('✅ botConfigApp temporário definido (será substituído pela vers
         </button>
         <button @click="activeTab = 'flow'" :class="activeTab === 'flow' ? 'text-[#FFB800] border-b-2 border-[#FFB800] font-medium' : 'text-[#8B8B93] hover:text-gray-300 font-medium'" class="px-4 py-2 text-sm whitespace-nowrap transition-all">
             <i class="fas fa-project-diagram mr-1"></i> Fluxo Visual
+        </button>
+        <button @click="activeTab = 'atendimento_ia'" :class="activeTab === 'atendimento_ia' ? 'text-[#FFB800] border-b-2 border-[#FFB800] font-medium' : 'text-[#8B8B93] hover:text-gray-300 font-medium'" class="px-4 py-2 text-sm whitespace-nowrap transition-all">
+            <i class="fas fa-robot mr-1"></i> Atendimento IA
         </button>
         <button @click="activeTab = 'settings'" :class="activeTab === 'settings' ? 'text-[#FFB800] border-b-2 border-[#FFB800] font-medium' : 'text-[#8B8B93] hover:text-gray-300 font-medium'" class="px-4 py-2 text-sm whitespace-nowrap transition-all">
             <i class="fas fa-cog mr-1"></i> Configurações
@@ -4173,6 +4209,10 @@ console.log('✅ botConfigApp temporário definido (será substituído pela vers
 <!-- TAB: FLUXO VISUAL (Drag-and-Drop Real com Correcao de Matriz) -->
         <div x-show="activeTab === 'flow'" class="flex flex-col gap-6" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 transform translate-y-4" x-transition:enter-end="opacity-100 transform translate-y-0">
             
+            <div x-show="config.ai_enabled" class="bg-[#FFB800]/10 border border-[#FFB800]/30 text-[#FFB800] px-5 py-3 rounded-xl text-sm">
+                <i class="fas fa-robot mr-2"></i> Atendimento IA ativo: os nós de IA deste fluxo ficam suspensos em runtime. Texto livre é respondido pela API externa.
+            </div>
+
             <!-- HEADER -->
             <div class="flex flex-col gap-4">
                 <div class="flex justify-between items-center bg-[#13151C] p-5 rounded-xl border border-[#242836] shadow-sm">
@@ -4222,6 +4262,56 @@ console.log('✅ botConfigApp temporário definido (será substituído pela vers
         
 
         <!-- Settings Tab -->
+        <div x-show="activeTab === 'atendimento_ia'" class="config-section">
+            <div class="config-section-header">
+                <h2 class="config-section-title">Atendimento IA</h2>
+                <p class="text-sm text-gray-400 mt-1">A API externa decide as respostas de texto livre. O bot continua enviando mensagens e gerando o Pix.</p>
+            </div>
+
+            <div class="form-group flex items-center justify-between gap-4">
+                <div>
+                    <label class="form-label mb-0">Ativar Atendimento IA</label>
+                    <p class="text-xs text-gray-500 mt-1">Desligado: o bot segue exatamente o fluxo atual, sem chamar a API.</p>
+                </div>
+                <button type="button" role="switch" :aria-checked="config.ai_enabled ? 'true' : 'false'"
+                        @click="config.ai_enabled = !config.ai_enabled"
+                        class="relative w-14 h-7 rounded-full transition-colors flex-shrink-0"
+                        :class="config.ai_enabled ? 'bg-[#FFB800]' : 'bg-[#353945]'">
+                    <span class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all"
+                          :class="config.ai_enabled ? 'left-8' : 'left-1'"></span>
+                </button>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">URL Base da API</label>
+                <input type="url" x-model="config.ai_base_url" class="form-input" placeholder="https://ia.example.com" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">bot_id</label>
+                <input type="text" x-model="config.ai_bot_id" class="form-input" placeholder="ID do bot na API" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Chave de API</label>
+                <input type="password" x-model="config.ai_api_key" class="form-input" placeholder="Deixe em branco para manter a atual" autocomplete="new-password" />
+                <p class="text-xs text-gray-500 mt-1">A chave é criptografada e nunca é devolvida ao painel.</p>
+            </div>
+
+            <div class="form-group border-t border-[#242836] pt-4">
+                <div class="flex items-center gap-3 flex-wrap">
+                    <button type="button" class="btn btn-primary" @click="checkAiHealth()">
+                        <i class="fas fa-heartbeat mr-1"></i> Verificar conexão
+                    </button>
+                    <span x-show="ai_health" class="text-sm font-semibold"
+                          :class="ai_health && ai_health.online ? 'text-green-400' : 'text-red-400'"
+                          x-text="ai_health ? (ai_health.online ? '● IA online' : '● IA offline') : ''"></span>
+                    <span x-show="ai_health && ai_health.detail" class="text-xs text-gray-500" x-text="ai_health?.detail"></span>
+                </div>
+                <p class="text-xs text-gray-500 mt-2">Com o toggle ligado, os nós de IA do Fluxo Visual ficam suspensos.</p>
+            </div>
+        </div>
+
         <div x-show="activeTab === 'settings'" class="config-section">
             <div class="config-section-header">
                 <h2 class="config-section-title">Configurações Gerais</h2>
@@ -4835,7 +4925,11 @@ if (typeof botConfigApp !== 'undefined' && !window.botConfigAppComplete) {
             flow_enabled: false,
             flow_steps: [],
             flow_start_step_id: null,
-            has_meta_pixel: false
+            has_meta_pixel: false,
+            ai_enabled: false,
+            ai_base_url: '',
+            ai_bot_id: '',
+            ai_api_key: ''
         },
         new_bot_token: '',
         subscriptionGuideExpanded: false,
@@ -5026,6 +5120,10 @@ if (typeof botConfigApp !== 'undefined' && !window.botConfigAppComplete) {
                     this.config.flow_enabled = data.flow_enabled || false;
                     this.config.flow_steps = data.flow_steps || [];
                     this.config.flow_start_step_id = data.flow_start_step_id || null;
+                    this.config.ai_enabled = data.ai_enabled || false;
+                    this.config.ai_base_url = data.ai_base_url || '';
+                    this.config.ai_bot_id = data.ai_bot_id || '';
+                    this.config.ai_api_key = data.ai_api_key || '';
                     this.config.has_meta_pixel = data.has_meta_pixel || false;
                     
                     console.log('✅ Configuração carregada:', {
@@ -5114,7 +5212,19 @@ if (typeof botConfigApp !== 'undefined' && !window.botConfigAppComplete) {
                                 }
                             }
                         });
-                        console.log('✅ Validação concluída - Estado Alpine pronto para salvar');
+                        if (this.config.ai_enabled) {
+                    if (!this.config.ai_base_url || !this.config.ai_base_url.trim()) {
+                        throw new Error('Informe a URL base do Atendimento IA.');
+                    }
+                    if (!this.config.ai_bot_id || !this.config.ai_bot_id.trim()) {
+                        throw new Error('Informe o bot_id do Atendimento IA.');
+                    }
+                    if (!this.config.ai_api_key || !this.config.ai_api_key.trim()) {
+                        throw new Error('Informe a chave de API do Atendimento IA.');
+                    }
+                }
+
+                console.log('✅ Validação concluída - Estado Alpine pronto para salvar');
                     }
                     
                     const response = await fetch(`/api/bots/${this.bot_id}/config`, {
@@ -5599,6 +5709,17 @@ if (typeof botConfigApp !== 'undefined' && !window.botConfigAppComplete) {
             this.$nextTick(() => {
                 console.log('✅ Campos do Order Bump resetados com sucesso');
             });
+        },
+
+        async checkAiHealth() {
+            this.ai_health = { online: false, status: 'loading', detail: '' };
+            try {
+                const response = await fetch(`/api/bots/${this.bot_id}/ai-health`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                this.ai_health = await response.json();
+            } catch (error) {
+                this.ai_health = { online: false, status: 'error', detail: error.message || 'Erro ao consultar' };
+            }
         },
 
         onFlowToggle() {

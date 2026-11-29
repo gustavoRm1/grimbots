@@ -75,6 +75,9 @@
 
 {% block content %}
 <div x-data="flowEditor()" class="flex flex-col h-screen bg-[#0B0D14]">
+    <div x-show="aiEnabled" class="bg-[#FFB800]/10 border-b border-[#FFB800]/30 text-[#FFB800] px-6 py-2 text-[11px] font-semibold shrink-0">
+        <i class="fas fa-robot mr-2"></i> Atendimento IA ativo: os nós de IA deste fluxo ficam suspensos em runtime.
+    </div>
     <header class="flex items-center justify-between px-6 py-3 bg-[#13151C] border-b border-[#242836] shrink-0">
         <div class="flex items-center gap-4">
             <a href="{{ url_for('dashboard.bot_config_page', bot_id=bot.id) }}" class="text-[#8B8B93] hover:text-white transition-colors">
@@ -608,6 +611,7 @@ function flowEditor() {
         saving: false,
         emptyCanvas: true,
         flow_start_step_id: null,
+        aiEnabled: false,
         // 🔥 Funil FREESTYLE: paleta só com blocos que executam algo.
         // 'video' = redundante (Conteudo envia video/foto)
         // 'settings' = muta config global (nao é passo de fluxo; vive na aba Configuracoes)
@@ -658,6 +662,7 @@ function flowEditor() {
                         if (!Array.isArray(CFG_DATA.flow_steps)) CFG_DATA.flow_steps = [];
                     }
                     self.flow_start_step_id = CFG_DATA.flow_start_step_id || null;
+                    self.aiEnabled = !!CFG_DATA.ai_enabled;
                     if (CFG_DATA.flow_steps.length > 0) {
                         var dfData = DrawflowAdapter.toDrawflow(CFG_DATA);
                         self.editor.import(dfData);

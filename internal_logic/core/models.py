@@ -333,7 +333,13 @@ class BotConfig(db.Model):
     flow_enabled = db.Column(db.Boolean, default=False, index=True)  # Ativar fluxo visual
     flow_steps = db.Column(db.Text, nullable=True)  # JSON array de steps do fluxo
     flow_start_step_id = db.Column(db.String(50), nullable=True, index=True)  # ID do step inicial do fluxo (/start inicia aqui)
-    
+
+    # Atendimento IA (serviço HTTP externo — substitui o bloco IA antigo quando ligado)
+    ai_enabled = db.Column(db.Boolean, default=False, index=True)
+    ai_base_url = db.Column(db.Text, nullable=True)
+    ai_bot_id = db.Column(db.String(100), nullable=True)
+    _ai_api_key = db.Column(db.Text, nullable=True)  # Fernet, igual às credenciais de gateway
+
     # Datas
     updated_at = db.Column(db.DateTime, default=get_brazil_time, onupdate=get_brazil_time)
     
@@ -419,6 +425,34 @@ class BotConfig(db.Model):
             logger.error(f"Erro ao serializar flow_steps: {e}")
             raise ValueError(f"Erro ao salvar flow_steps: {e}")
     
+    @property
+    def ai_api_key(self):
+        """Chave da API de Atendimento IA, descriptografada ao acessar."""
+        if not self._ai_api_key:
+            return None
+        try:
+            from utils.encryption import decrypt
+            decrypted = decrypt(self._ai_api_key)
+            if decrypted is None:
+                logger.warning('⚠️ Erro ao descriptografar ai_api_key: ENCRYPTION_KEY alterada')
+            return decrypted
+        except Exception as exc:
+            logger.error(f'❌ Erro inesperado ao descriptografar ai_api_key: {exc}')
+            return None
+
+    @ai_api_key.setter
+    def ai_api_key(self, value):
+        """Criptografa a chave antes de persistir."""
+        if not value:
+            self._ai_api_key = None
+        else:
+            from utils.encryption import encrypt
+            self._ai_api_key = encrypt(str(value))
+
+    def masked_ai_api_key(self):
+        """Nunca devolve o segredo ao painel."""
+        return '••••••••' if self._ai_api_key else ''
+
     def to_dict(self):
         """Retorna configuração em formato dict"""
         try:
@@ -445,7 +479,11 @@ class BotConfig(db.Model):
                     'pending_message': '',
                     'flow_enabled': False,
                     'flow_steps': [],
-                    'flow_start_step_id': None
+                    'flow_start_step_id': None,
+            'ai_enabled': False,
+            'ai_base_url': '',
+            'ai_bot_id': '',
+            'ai_api_key': '',
                 }
             
             # ✅ VALIDAÇÃO: Tentar obter métodos get_* com tratamento de erro individual
@@ -497,7 +535,11 @@ class BotConfig(db.Model):
                 'pending_message': getattr(self, 'pending_message', None) or '',
                 'flow_enabled': getattr(self, 'flow_enabled', False) or False,
                 'flow_steps': flow_steps,
-                'flow_start_step_id': getattr(self, 'flow_start_step_id', None) or None
+                'flow_start_step_id': getattr(self, 'flow_start_step_id', None) or None,
+                'ai_enabled': getattr(self, 'ai_enabled', False) or False,
+                'ai_base_url': getattr(self, 'ai_base_url', None) or '',
+                'ai_bot_id': getattr(self, 'ai_bot_id', None) or '',
+                'ai_api_key': self.masked_ai_api_key(),
             }
         except Exception as e:
             logger.error(f"❌ Erro ao serializar BotConfig: {e}", exc_info=True)
@@ -520,7 +562,11 @@ class BotConfig(db.Model):
                 'pending_message': '',
                 'flow_enabled': False,
                 'flow_steps': [],
-                'flow_start_step_id': None
+                'flow_start_step_id': None,
+            'ai_enabled': False,
+            'ai_base_url': '',
+            'ai_bot_id': '',
+            'ai_api_key': '',
             }
 
 
@@ -1089,7 +1135,12 @@ class Payment(db.Model):
     button_index = db.Column(db.Integer, nullable=True, index=True)  # Índice do botão clicado
     button_config = db.Column(db.Text, nullable=True)  # JSON completo do botão no momento da compra
     has_subscription = db.Column(db.Boolean, default=False, index=True)  # Flag rápida para filtrar
-    
+
+    # Atendimento IA — rastreio da origem da cobrança e do evento de purchase
+    ai_offer_id = db.Column(db.String(120), nullable=True, index=True)
+    ai_amount_cents = db.Column(db.Integer, nullable=True)
+    ai_purchase_reported = db.Column(db.Boolean, default=False, index=True)
+
     # Status
     status = db.Column(db.String(20), default='pending', index=True)  # pending, paid, failed, cancelled (indexado para queries frequentes)
     

@@ -641,7 +641,15 @@ def process_payment_confirmation(payment: Payment, gateway_type: str, bot_manage
     # ============================================================================
     db.session.commit()
     logger.info(f"🔔 Webhook -> payment {payment.payment_id} atualizado para paid e commitado")
-    
+
+    # ✅ Atendimento IA: avisar a API externa após confirmação (best-effort, idempotente).
+    if status == 'paid':
+        try:
+            from internal_logic.services.atendimento_ia_flow import notify_purchase_from_payment
+            notify_purchase_from_payment(payment)
+        except Exception as _ai_purchase_error:
+            logger.warning(f'⚠️ [Atendimento IA] falha ao avisar purchase: {_ai_purchase_error}')
+
     # ============================================================================
     # ✅ SISTEMA DE ASSINATURAS - Criar subscription quando payment confirmado
     # ============================================================================

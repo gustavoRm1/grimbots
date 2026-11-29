@@ -204,7 +204,14 @@ def verify_payment(bot_manager, bot_id: int, token: str, chat_id: int,
                                 # ✅ COMMIT IMEDIATO - Nunca rollback após confirmar receita
                                 db.session.commit()
                                 logger.info(f"💰 [VERIFY UMBRELLAPAY] Pagamento CONFIRMADO e COMMITADO - ID: {payment.payment_id}")
-                                
+
+                                # ✅ Atendimento IA: evento de purchase (best-effort, idempotente).
+                                try:
+                                    from internal_logic.services.atendimento_ia_flow import notify_purchase_from_payment
+                                    notify_purchase_from_payment(payment)
+                                except Exception as _ai_purchase_error:
+                                    logger.warning(f'⚠️ [Atendimento IA] falha ao avisar purchase: {_ai_purchase_error}')
+
                             except Exception as commit_error:
                                 db.session.rollback()
                                 logger.error(f"❌ [VERIFY UMBRELLAPAY] ERRO CRÍTICO ao confirmar pagamento: {commit_error}", exc_info=True)
@@ -387,7 +394,14 @@ def verify_payment(bot_manager, bot_id: int, token: str, chat_id: int,
                                         # ✅ COMMIT IMEDIATO - Nunca rollback após confirmar receita
                                         db.session.commit()
                                         logger.info(f"💰 Pagamento CONFIRMADO e COMMITADO - ID: {payment.payment_id}")
-                                        
+
+                                        # ✅ Atendimento IA: evento de purchase (best-effort, idempotente).
+                                        try:
+                                            from internal_logic.services.atendimento_ia_flow import notify_purchase_from_payment
+                                            notify_purchase_from_payment(payment)
+                                        except Exception as _ai_purchase_error:
+                                            logger.warning(f'⚠️ [Atendimento IA] falha ao avisar purchase: {_ai_purchase_error}')
+
                                     except Exception as commit_error:
                                         db.session.rollback()
                                         logger.error(f"❌ ERRO CRÍTICO ao confirmar pagamento: {commit_error}", exc_info=True)
