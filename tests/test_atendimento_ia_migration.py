@@ -44,3 +44,9 @@ def test_apply_is_idempotent():
     inspector = inspect(engine)
     assert len(inspector.get_columns('bot_configs')) == 5
     assert len(inspector.get_columns('payments')) == 4
+
+
+def test_migration_uses_extensions_db():
+    source = (ROOT / 'migrations' / 'add_atendimento_ia.py').read_text(encoding='utf-8')
+    assert 'from internal_logic.core.extensions import db' in source
+    assert 'from app import app, db' not in source
