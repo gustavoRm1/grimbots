@@ -141,6 +141,10 @@ def send_event(
     except requests.exceptions.RequestException as exc:
         raise AtendimentoIAError('network_error', f'/v1/events: {exc}') from exc
     _check_response(response, '/v1/events')
+    logger.info(
+        '🤖 [Atendimento IA] evento enviado: event=%s bot=%s chat=%s offer=%s cents=%s',
+        event, cfg.bot_id, chat_id, offer_id, amount_cents,
+    )
     return True
 
 

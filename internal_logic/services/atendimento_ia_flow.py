@@ -3,6 +3,7 @@
 Texto livre e cliques nos botões da IA são interceptados aqui; qualquer falha
 na API externa devolve o lead ao router/fluxo normal sem duplicar efeitos.
 """
+import json
 import logging
 import os
 import re
@@ -72,7 +73,7 @@ def consume_reset(bot_id, chat_id) -> bool:
 
 
 def remember_buttons(bot_id, chat_id, buttons) -> None:
-    """Guarda callback_data -> texto exato do botão da API."""
+    """Guarda callback_data -> texto/offers da API (para checkout sem action)."""
     try:
         conn = _redis()
         if not conn:
@@ -84,8 +85,17 @@ def remember_buttons(bot_id, chat_id, buttons) -> None:
                 continue
             action = str(button.get('action') or '').strip()
             text = str(button.get('text') or '').strip()
-            if action and text:
-                mapping[action] = text
+            if not action or not text:
+                continue
+            amount = button.get('amount')
+            if isinstance(amount, bool) or not isinstance(amount, int):
+                amount = None
+            mapping[action] = json.dumps({
+                'text': text,
+                'action': action,
+                'offer_id': str(button.get('offer_id') or '').strip(),
+                'amount': amount,
+            }, ensure_ascii=False)
         if mapping:
             conn.hset(key, mapping=mapping)
             conn.expire(key, BUTTONS_TTL_SECONDS)
@@ -93,7 +103,27 @@ def remember_buttons(bot_id, chat_id, buttons) -> None:
         logger.warning(f'⚠️ [Atendimento IA] falha ao guardar botões: {exc}')
 
 
-def pop_button_text(bot_id, chat_id, callback_data) -> Optional[str]:
+def _decode_button(value) -> Dict[str, Any]:
+    """Aceita JSON novo e o texto puro gravado pela versão anterior."""
+    raw = value.decode('utf-8') if isinstance(value, bytes) else str(value or '')
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            amount = data.get('amount')
+            if isinstance(amount, bool) or not isinstance(amount, int):
+                amount = None
+            return {
+                'text': str(data.get('text') or '').strip(),
+                'action': str(data.get('action') or '').strip(),
+                'offer_id': str(data.get('offer_id') or '').strip(),
+                'amount': amount,
+            }
+    except (ValueError, TypeError):
+        pass
+    return {'text': raw, 'action': '', 'offer_id': '', 'amount': None}
+
+
+def pop_button_data(bot_id, chat_id, callback_data) -> Optional[Dict[str, Any]]:
     try:
         conn = _redis()
         if not conn or not callback_data:
@@ -103,10 +133,15 @@ def pop_button_text(bot_id, chat_id, callback_data) -> Optional[str]:
         if not raw:
             return None
         conn.hdel(key, str(callback_data))
-        return raw.decode('utf-8') if isinstance(raw, bytes) else str(raw)
+        return _decode_button(raw)
     except Exception as exc:
         logger.warning(f'⚠️ [Atendimento IA] falha ao ler botão: {exc}')
         return None
+
+
+def pop_button_text(bot_id, chat_id, callback_data) -> Optional[str]:
+    data = pop_button_data(bot_id, chat_id, callback_data)
+    return data['text'] if data else None
 
 
 def runtime_config(bot_id) -> Optional[AtendimentoIAConfig]:
@@ -172,7 +207,8 @@ def _send_media(manager, token, chat_id, kind, content, name):
                 pass
 
 
-def _send_buttons(manager, token, chat_id, bot_id, buttons):
+def _send_buttons(manager, token, chat_id, bot_id, buttons, message=None):
+    """Um botão por linha: rótulos longos da API não são cortados pelo Telegram."""
     keyboard = []
     for button in buttons or []:
         if not isinstance(button, dict):
@@ -180,12 +216,13 @@ def _send_buttons(manager, token, chat_id, bot_id, buttons):
         text = str(button.get('text') or '').strip()
         action = str(button.get('action') or '').strip()
         if text and action:
-            keyboard.append({'text': text, 'callback_data': action})
+            keyboard.append([{'text': text, 'callback_data': action}])
     if not keyboard:
         return
     remember_buttons(bot_id, chat_id, buttons)
     manager.send_telegram_message(
-        token=token, chat_id=str(chat_id), message='Escolha uma opção:',
+        token=token, chat_id=str(chat_id),
+        message=(str(message).strip() if message else 'Escolha uma opção:'),
         buttons=keyboard, bot_id=bot_id, save_message=True,
     )
 
@@ -289,6 +326,21 @@ def _attach_ai_to_payment(payment_id, offer_id, amount_cents):
             pass
 
 
+def _checkout_from_button(button_info) -> Optional[Dict[str, Any]]:
+    """Fallback: a API nem sempre manda action.start_checkout no clique."""
+    info = button_info or {}
+    offer_id = str(info.get('offer_id') or '').strip()
+    amount = info.get('amount')
+    if (not offer_id or isinstance(amount, bool)
+            or not isinstance(amount, int) or amount <= 0):
+        return None
+    return {
+        'offer_id': offer_id,
+        'title': str(info.get('text') or '').strip(),
+        'amount_cents': amount,
+    }
+
+
 def _start_checkout(manager, token, chat_id, message, bot_id, action, payload):
     offer_id = action['offer_id']
     amount_cents = action['amount_cents']
@@ -332,6 +384,10 @@ def _start_checkout(manager, token, chat_id, message, bot_id, action, payload):
         save_message=True,
     )
     _attach_ai_to_payment(pix.get('payment_id'), offer_id, amount_cents)
+    logger.info(
+        '🤖 [Atendimento IA] Pix gerado: offer=%s cents=%s payment=%s',
+        offer_id, amount_cents, pix.get('payment_id'),
+    )
     return {'offer_id': offer_id, 'amount_cents': amount_cents}
 
 
@@ -344,6 +400,7 @@ def handle_text(
     message,
     fallback: Callable[[], Dict[str, Any]],
     text_override: Optional[str] = None,
+    button_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Intercepta texto livre; em qualquer falha chama fallback uma única vez."""
     def _fallback():
@@ -385,7 +442,9 @@ def handle_text(
             payload, cfg,
             send_text=lambda value: _send_text(manager, token, chat_id, bot_id, value),
             send_media=lambda kind, content, name: _send_media(manager, token, chat_id, kind, content, name),
-            send_buttons=lambda buttons: _send_buttons(manager, token, chat_id, bot_id, buttons),
+            send_buttons=lambda buttons, bubble=None: _send_buttons(
+                manager, token, chat_id, bot_id, buttons, bubble,
+            ),
             react=lambda emoji: _react(
                 manager, token, chat_id,
                 message.get('message_id') or (message.get('message') or {}).get('message_id'),
@@ -394,6 +453,14 @@ def handle_text(
             typing=lambda: _typing(manager, token, chat_id),
             wait=time.sleep,
         )
+        if not action and button_info:
+            button_action = _checkout_from_button(button_info)
+            if button_action:
+                logger.info(
+                    '🤖 [Atendimento IA] checkout via botão sem action da API: offer=%s cents=%s',
+                    button_action['offer_id'], button_action['amount_cents'],
+                )
+                action = button_action
         checkout = _start_checkout(manager, token, chat_id, message, bot_id, action, payload) if action else None
     except Exception as exc:
         # A resposta da IA já chegou: NÃO cai no fallback (evita duas respostas).
@@ -420,7 +487,8 @@ def handle_callback(
     if not cfg:
         return False
     data = str(callback.get('data') or '')
-    text = pop_button_text(bot_id, chat_id, data)
+    button_info = pop_button_data(bot_id, chat_id, data)
+    text = (button_info or {}).get('text') or ''
     if not text:
         return False
 
@@ -432,5 +500,8 @@ def handle_callback(
     message = dict(callback.get('message') or {})
     message['from'] = callback.get('from') or message.get('from') or {}
     message['text'] = text
-    handle_text(manager, bot_id, token, config, chat_id, message, fallback, text_override=text)
+    handle_text(
+        manager, bot_id, token, config, chat_id, message, fallback,
+        text_override=text, button_info=button_info,
+    )
     return True

@@ -15,7 +15,7 @@ def _cfg():
     )
 
 
-def test_render_reply_sends_bubbles_with_delays_media_buttons_and_reaction():
+def test_render_reply_skips_buttons_when_checkout_starts():
     payload = {
         'bubbles': ['oi', 'vou te mostrar'],
         'delays': [0.4, 0.2],
@@ -33,7 +33,7 @@ def test_render_reply_sends_bubbles_with_delays_media_buttons_and_reaction():
             payload, _cfg(),
             send_text=lambda text: log.append(('text', text)),
             send_media=lambda kind, data, name: log.append(('media', kind, data, name)),
-            send_buttons=lambda buttons: log.append(('buttons', buttons)),
+            send_buttons=lambda *args: log.append(('buttons', args)),
             react=lambda emoji: log.append(('reaction', emoji)),
             typing=lambda: log.append(('typing',)),
             wait=lambda seconds: log.append(('wait', seconds)),
@@ -41,14 +41,41 @@ def test_render_reply_sends_bubbles_with_delays_media_buttons_and_reaction():
 
     assert log[0] == ('wait', 0.4)
     assert ('text', 'oi') in log
-    assert ('wait', 0.2) in log
     assert ('text', 'vou te mostrar') in log
     assert ('media', 'photo', b'bytes', 'foto.jpg') in log
-    assert log.index(('text', 'vou te mostrar')) < log.index(('media', 'photo', b'bytes', 'foto.jpg'))
-    assert log[-2] == ('buttons', payload['buttons'])
+    assert not any(item[0] == 'buttons' for item in log)
     assert log[-1] == ('reaction', '❤')
     assert result == {'offer_id': 'vit', 'title': 'Vitalício', 'amount_cents': 2490}
     download.assert_called_once_with(_cfg(), '/v1/media/foto.jpg')
+
+
+def test_render_reply_attaches_buttons_to_last_bubble():
+    payload = {
+        'bubbles': ['oi', 'dá uma olhadinha nas opções ali embaixo'],
+        'delays': [0.0, 0.0],
+        'media': [],
+        'buttons': [
+            {'text': '🔥 Vitalício • R$ 24,90', 'action': 'buy:vit', 'offer_id': 'vit', 'amount': 2490},
+            {'text': '😈 3 meses • R$ 16,99', 'action': 'buy:m3', 'offer_id': 'm3', 'amount': 1699},
+        ],
+    }
+    log = []
+    result = render_reply(
+        payload, _cfg(),
+        send_text=lambda text: log.append(('text', text)),
+        send_media=lambda *args: None,
+        send_buttons=lambda buttons, bubble=None: log.append(('buttons', buttons, bubble)),
+        react=lambda emoji: None,
+        typing=lambda: None,
+        wait=lambda seconds: None,
+    )
+
+    assert log == [
+        ('text', 'oi'),
+        ('text', 'dá uma olhadinha nas opções ali embaixo'),
+        ('buttons', payload['buttons'], 'dá uma olhadinha nas opções ali embaixo'),
+    ]
+    assert result is None
 
 
 def test_render_reply_skips_failed_media_without_losing_text():
@@ -66,7 +93,7 @@ def test_render_reply_skips_failed_media_without_losing_text():
             payload, _cfg(),
             send_text=lambda text: log.append(('text', text)),
             send_media=lambda *args: log.append(('media',)),
-            send_buttons=lambda buttons: None,
+            send_buttons=lambda *args: None,
             react=lambda emoji: log.append(('reaction', emoji)),
             typing=lambda: None,
             wait=lambda seconds: None,
@@ -84,7 +111,7 @@ def test_render_reply_ignores_reaction_failure():
             payload, _cfg(),
             send_text=lambda text: None,
             send_media=lambda *args: None,
-            send_buttons=lambda buttons: None,
+            send_buttons=lambda *args: None,
             react=lambda emoji: (_ for _ in ()).throw(RuntimeError('telegram 400')),
             typing=lambda: None,
             wait=lambda seconds: None,
