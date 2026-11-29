@@ -2794,7 +2794,12 @@ def update_bot_config(bot_id):
             config.set_flow_steps(flow_steps)
         if 'flow_start_step_id' in data:
             config.flow_start_step_id = data['flow_start_step_id']
-        
+
+        # 10. Atendimento IA (chave criptografada pelo modelo)
+        if any(k in data for k in ('ai_enabled', 'ai_base_url', 'ai_bot_id', 'ai_api_key')):
+            from internal_logic.services.atendimento_ia_service import apply_config_fields
+            apply_config_fields(config, data)
+
         # Salvar alterações
         db.session.commit()
         logger.info(f"✅ Configuração do bot {bot_id} atualizada com sucesso")
@@ -2861,6 +2866,30 @@ def update_bot_config(bot_id):
         db.session.rollback()
         logger.error(f"Erro ao atualizar config do bot {bot_id}: {e}", exc_info=True)
         return jsonify({'error': 'Erro ao atualizar configuração'}), 500
+
+
+@dashboard_bp.route('/api/bots/<int:bot_id>/ai-health', methods=['GET'])
+@login_required
+def api_bot_ai_health(bot_id):
+    """Indicador online/offline do Atendimento IA (sem expor a chave)."""
+    bot = Bot.query.filter_by(id=bot_id, user_id=current_user.id).first_or_404()
+    try:
+        from internal_logic.services.atendimento_ia_service import (
+            ai_health_payload,
+            build_config,
+        )
+        cfg = None
+        if bot.config:
+            cfg = build_config({
+                'ai_enabled': bot.config.ai_enabled,
+                'ai_base_url': bot.config.ai_base_url,
+                'ai_bot_id': bot.config.ai_bot_id,
+                'ai_api_key': bot.config.ai_api_key,
+            })
+        return jsonify(ai_health_payload(cfg))
+    except Exception as exc:
+        logger.warning(f'⚠️ Falha ao consultar saúde IA do bot {bot_id}: {exc}')
+        return jsonify({'online': False, 'status': 'error', 'detail': str(exc)}), 200
 
 
 @dashboard_bp.route('/api/notification-settings', methods=['GET'])

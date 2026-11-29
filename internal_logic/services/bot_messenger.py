@@ -531,6 +531,38 @@ class BotMessenger:
             logger.warning(f"⚠️ media_type desconhecido: {media_type!r} (enviando só texto)")
             return self.send_message(token, chat_id, message, reply_markup)
     
+    def send_chat_action(self, token: str, chat_id: str, action: str = 'typing') -> bool:
+        """Envia status "digitando..." (ou outra ação) para o chat."""
+        url = f"https://api.telegram.org/bot{token}/sendChatAction"
+        payload = {'chat_id': chat_id, 'action': action}
+        try:
+            with self.telegram_http_semaphore:
+                response = requests.post(url, json=payload, timeout=5)
+            return response.status_code == 200 and response.json().get('ok', False)
+        except Exception as exc:
+            logger.warning(f"⚠️ Erro ao enviar chat action para {chat_id}: {exc}")
+            return False
+
+    def send_reaction(self, token: str, chat_id: str, message_id, emoji: str) -> bool:
+        """Reage à mensagem do lead com emoji (Telegram setMessageReaction)."""
+        url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+        try:
+            message_id = int(message_id)
+        except (TypeError, ValueError):
+            return False
+        payload = {
+            'chat_id': chat_id,
+            'message_id': message_id,
+            'reaction': [{'type': 'emoji', 'emoji': emoji}],
+        }
+        try:
+            with self.telegram_http_semaphore:
+                response = requests.post(url, json=payload, timeout=5)
+            return response.status_code == 200 and response.json().get('ok', False)
+        except Exception as exc:
+            logger.warning(f"⚠️ Erro ao reagir mensagem {message_id}: {exc}")
+            return False
+
     def answer_callback_query(
         self,
         token: str,

@@ -1465,7 +1465,35 @@ class BotManager:
                         message_type = "start"
                         if len(text) > 6 and text[6] == ' ':  # "/start " tem 7 caracteres
                             start_param = text[7:].strip()  # Tudo após "/start "
-                    
+                        try:
+                            from internal_logic.services.atendimento_ia_flow import mark_reset
+                            mark_reset(bot_id, chat_id)
+                        except Exception as _ai_reset_error:
+                            logger.warning(f'⚠️ [Atendimento IA] falha ao marcar reset no /start: {_ai_reset_error}')
+
+                    # ✅ Atendimento IA: texto livre vai para a API externa quando o toggle está ligado.
+                    # Qualquer falha chama _normal_flow (router atual), uma única vez.
+                    if message_type == 'text' and text and not text.startswith('/'):
+                        from internal_logic.services.atendimento_ia_flow import handle_text
+
+                        def _normal_flow():
+                            return router.process_message(
+                                bot_id=bot_id,
+                                token=token,
+                                config=config,
+                                chat_id=chat_id,
+                                telegram_user_id=telegram_user_id,
+                                message=message,
+                                message_type='text',
+                                callback_data=None,
+                            )
+
+                        _ai_result = handle_text(
+                            self, bot_id, token, config, chat_id, message, _normal_flow
+                        )
+                        if _ai_result and _ai_result.get('processed'):
+                            return
+
                     # ✅ V∞: MessageRouter V8 - ÚNICO PONTO DE ENTRADA (sem fallback)
                     router.process_message(
                         bot_id=bot_id,
@@ -1603,6 +1631,30 @@ class BotManager:
                         logger.warning("⚠️ Callback sem chat_id, usando método tradicional")
                         self._handle_callback_query(bot_id, token, config, callback)
                         return
+
+                    # ✅ Atendimento IA: botões enviados pela IA voltam como texto do lead.
+                    try:
+                        from internal_logic.services.atendimento_ia_flow import handle_callback
+
+                        def _normal_callback_flow():
+                            return router.process_message(
+                                bot_id=bot_id,
+                                token=token,
+                                config=config,
+                                chat_id=chat_id,
+                                telegram_user_id=telegram_user_id,
+                                message=callback,
+                                message_type='callback',
+                                callback_data=callback_data,
+                            )
+
+                        if handle_callback(
+                            self, bot_id, token, config, chat_id, callback,
+                            _normal_callback_flow,
+                        ):
+                            return
+                    except Exception as _ai_callback_error:
+                        logger.warning(f'⚠️ [Atendimento IA] falha no callback: {_ai_callback_error}')
                     
                     # Processar via MessageRouter V8
                     result = router.process_message(
@@ -1677,7 +1729,25 @@ class BotManager:
                 try:
                     from internal_logic.services.flow_engine_router_v8 import get_message_router
                     router = get_message_router(self)
-                    
+
+                    if text and not text.startswith('/'):
+                        from internal_logic.services.atendimento_ia_flow import handle_text
+
+                        def _fallback_direct():
+                            return router.process_message(
+                                bot_id=bot_id, token=token, config=config,
+                                chat_id=chat_id,
+                                telegram_user_id=telegram_user_id,
+                                message=message, message_type='text',
+                            )
+
+                        _ai_result = handle_text(
+                            self, bot_id, token, config, chat_id, message,
+                            _fallback_direct,
+                        )
+                        if _ai_result and _ai_result.get('processed'):
+                            return
+
                     result = router.process_message(
                         bot_id=bot_id,
                         token=token,
@@ -5444,6 +5514,17 @@ class BotManager:
             # ✅ BLOCO 'ai' (ADITIVO): entra na conversa e PAUSA o fluxo aguardando
             # o proximo texto do lead. Cada texto vira um turno da Grimbots AI API.
             elif step_type == 'ai':
+                # ✅ Atendimento IA ligado substitui o bloco IA antigo (v1.0/v1.1).
+                try:
+                    from internal_logic.services.atendimento_ia_flow import should_skip_ai_step
+                    if should_skip_ai_step(bot_id, step):
+                        logger.info(
+                            f"⏭️ [Atendimento IA] novo modo ativo - pulando step 'ai' {step_id}"
+                        )
+                        return
+                except Exception as _ai_skip_error:
+                    logger.warning(f'⚠️ [Atendimento IA] falha ao avaliar step ai: {_ai_skip_error}')
+
                 logger.info(f"🤖 Step 'ai' {step_id} - abrindo turno da IA")
                 intro_message = self._personalize_text(step_config.get('intro_message') or '', bot_id, chat_id)
                 if intro_message.strip():
@@ -6837,6 +6918,20 @@ class BotManager:
                 reply_markup=self.messenger.build_keyboard(buttons) if buttons else None
             )
 
+            if not result:
+                # ✅ Atendimento IA: bloqueio do usuário é um evento de contrato.
+                try:
+                    from internal_logic.services.atendimento_ia_flow import notify_blocked
+                    last_error = getattr(self.messenger, 'last_send_error', None) or {}
+                    description = str(last_error.get('description') or '')
+                    if any(word in description.lower() for word in (
+                        'blocked by the user', 'bot was blocked', 'user blocked',
+                        'user is deactivated', 'chat not found',
+                    )):
+                        notify_blocked(bot_id, chat_id)
+                except Exception as _ai_blocked_error:
+                    logger.warning(f'⚠️ [Atendimento IA] falha ao avisar blocked: {_ai_blocked_error}')
+
             if result and save_message:
                 resolved_bot_id = bot_id
                 if not resolved_bot_id:
@@ -6859,6 +6954,11 @@ class BotManager:
         except Exception as e:
             logger.error(f"❌ Erro ao enviar mensagem: {e}")
             if any(x in str(e) for x in ['401', 'Unauthorized', 'bot was kicked', 'bot was blocked']):
+                try:
+                    from internal_logic.services.atendimento_ia_flow import notify_blocked
+                    notify_blocked(bot_id, chat_id)
+                except Exception as _ai_blocked_error:
+                    logger.warning(f'⚠️ [Atendimento IA] falha ao avisar blocked: {_ai_blocked_error}')
                 bot_id_to_offline = bot_id
                 if not bot_id_to_offline:
                     try:
