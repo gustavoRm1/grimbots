@@ -54,7 +54,8 @@ def apply(engine) -> bool:
 
 
 def migrate():
-    from app import app, db
+    from app import app
+    from internal_logic.core.extensions import db
     with app.app_context():
         dialect = db.engine.dialect.name
         print(f'🔄 Database detectado: {dialect}')
