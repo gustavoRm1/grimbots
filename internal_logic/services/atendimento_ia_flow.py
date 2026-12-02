@@ -1,7 +1,9 @@
 """Integração do Atendimento IA no ciclo de mensagens do Grimbots.
 
-Texto livre e cliques nos botões da IA são interceptados aqui; qualquer falha
-na API externa devolve o lead ao router/fluxo normal sem duplicar efeitos.
+Texto livre e cliques nos botões da IA são interceptados aqui. Falha de
+rede/5xx não descarta a resposta: a mensagem do chat entra na fila de retry
+(`atendimento_ia_retry`) e é entregue quando a API volta. Falhas de contrato
+(4xx, resposta inválida) continuam devolvendo o lead ao fluxo normal.
 """
 import json
 import logging
@@ -12,11 +14,16 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from internal_logic.services.atendimento_ia_render import render_reply
+from internal_logic.services.atendimento_ia_retry import (
+    clear_pending,
+    enqueue_pending,
+)
 from internal_logic.services.atendimento_ia_service import (
     AtendimentoIAConfig,
     AtendimentoIAError,
     build_config,
     find_button_for_offer,
+    is_retryable_error,
     notify_event,
     reply,
 )
@@ -391,6 +398,43 @@ def _start_checkout(manager, token, chat_id, message, bot_id, action, payload):
     return {'offer_id': offer_id, 'amount_cents': amount_cents}
 
 
+def deliver_reply(manager, bot_id, token, chat_id, message, config, payload, button_info=None):
+    """Renderiza a resposta da IA e dispara o checkout quando houver action.
+
+    Mesma entrega para o caminho normal e para o retry: muda só quem chamou.
+    """
+    message = message or {}
+    action = render_reply(
+        payload, config,
+        send_text=lambda value: _send_text(manager, token, chat_id, bot_id, value),
+        send_media=lambda kind, content, name: _send_media(manager, token, chat_id, kind, content, name),
+        send_buttons=lambda buttons, bubble=None: _send_buttons(
+            manager, token, chat_id, bot_id, buttons, bubble,
+        ),
+        react=lambda emoji: _react(
+            manager, token, chat_id,
+            message.get('message_id') or (message.get('message') or {}).get('message_id'),
+            emoji,
+        ),
+        typing=lambda: _typing(manager, token, chat_id),
+        wait=time.sleep,
+    )
+    if not action and button_info:
+        button_action = _checkout_from_button(button_info)
+        if button_action:
+            logger.info(
+                '🤖 [Atendimento IA] checkout via botão sem action da API: offer=%s cents=%s',
+                button_action['offer_id'], button_action['amount_cents'],
+            )
+            action = button_action
+    checkout = _start_checkout(manager, token, chat_id, message, bot_id, action, payload) if action else None
+
+    result = {'processed': True, 'engine': 'atendimento_ia', 'checkout': checkout}
+    if payload.get('fallback'):
+        result['fallback'] = True
+    return result
+
+
 def handle_text(
     manager,
     bot_id,
@@ -432,45 +476,37 @@ def handle_text(
             reset,
         )
     except Exception as exc:
-        logger.warning(f'⚠️ [Atendimento IA] chamada falhou ({getattr(exc, "code", type(exc).__name__)}): {exc} — usando fluxo normal')
+        code = getattr(exc, 'code', type(exc).__name__)
+        if is_retryable_error(exc):
+            queued = enqueue_pending(
+                bot_id, chat_id,
+                text=text,
+                first_name=str(user.get('first_name') or ''),
+                username=str(user.get('username') or ''),
+                reset=reset,
+                message=message,
+                button_info=button_info,
+            )
+            if queued:
+                # Sem fallback: a resposta pendente chega quando a API voltar.
+                logger.warning(
+                    f'⏳ [Atendimento IA] {code} — mensagem do chat {chat_id} na fila de retry'
+                )
+                return {'processed': True, 'engine': 'atendimento_ia', 'queued': True}
+        logger.warning(f'⚠️ [Atendimento IA] chamada falhou ({code}): {exc} — usando fluxo normal')
         if reset and text_override is None:
             mark_reset(bot_id, chat_id)
         return _fallback()
 
+    clear_pending(bot_id, chat_id)
     try:
-        action = render_reply(
-            payload, cfg,
-            send_text=lambda value: _send_text(manager, token, chat_id, bot_id, value),
-            send_media=lambda kind, content, name: _send_media(manager, token, chat_id, kind, content, name),
-            send_buttons=lambda buttons, bubble=None: _send_buttons(
-                manager, token, chat_id, bot_id, buttons, bubble,
-            ),
-            react=lambda emoji: _react(
-                manager, token, chat_id,
-                message.get('message_id') or (message.get('message') or {}).get('message_id'),
-                emoji,
-            ),
-            typing=lambda: _typing(manager, token, chat_id),
-            wait=time.sleep,
+        return deliver_reply(
+            manager, bot_id, token, chat_id, message, cfg, payload, button_info,
         )
-        if not action and button_info:
-            button_action = _checkout_from_button(button_info)
-            if button_action:
-                logger.info(
-                    '🤖 [Atendimento IA] checkout via botão sem action da API: offer=%s cents=%s',
-                    button_action['offer_id'], button_action['amount_cents'],
-                )
-                action = button_action
-        checkout = _start_checkout(manager, token, chat_id, message, bot_id, action, payload) if action else None
     except Exception as exc:
         # A resposta da IA já chegou: NÃO cai no fallback (evita duas respostas).
         logger.error(f'❌ [Atendimento IA] falha ao renderizar resposta: {exc}', exc_info=True)
         return {'processed': True, 'engine': 'atendimento_ia', 'error': 'render_failed'}
-
-    result = {'processed': True, 'engine': 'atendimento_ia', 'checkout': checkout}
-    if payload.get('fallback'):
-        result['fallback'] = True
-    return result
 
 
 def handle_callback(
