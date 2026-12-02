@@ -63,19 +63,22 @@ def test_handle_text_calls_reply_and_renders_payload():
     assert action['amount_cents'] == 2490
 
 
-def test_handle_text_falls_back_on_timeout_without_sending_anything():
+def test_handle_text_queues_retry_on_timeout_without_fallback():
     manager = _manager()
     fallback = Mock(return_value={'processed': True, 'engine': 'flow'})
     with patch.object(flow, 'runtime_config', return_value=_cfg()), \
          patch.object(flow, 'reply', side_effect=AtendimentoIAError('timeout')), \
+         patch.object(flow, 'enqueue_pending', return_value={'seq': 1}) as enqueue, \
          patch.object(flow, 'render_reply') as render_mock, \
          patch.object(flow, 'consume_reset', return_value=False):
         result = flow.handle_text(manager, 7, 'token', {}, 999, _message(), fallback)
 
-    assert result['engine'] == 'flow'
-    fallback.assert_called_once()
+    assert result == {'processed': True, 'engine': 'atendimento_ia', 'queued': True}
+    fallback.assert_not_called()
     render_mock.assert_not_called()
     manager.send_telegram_message.assert_not_called()
+    assert enqueue.call_args.args == (7, 999)
+    assert enqueue.call_args.kwargs['text'] == 'oi'
 
 
 def test_handle_text_creates_pix_with_exact_amount_from_api():
@@ -270,10 +273,11 @@ def test_opt_out_requires_whole_words():
     assert flow.is_opt_out('preparar um pedido') is False
 
 
-def test_failed_reply_keeps_reset_flag_for_next_attempt():
+def test_failed_reply_with_contract_error_falls_back_and_keeps_reset():
     manager = _manager()
     with patch.object(flow, 'runtime_config', return_value=_cfg()), \
-         patch.object(flow, 'reply', side_effect=AtendimentoIAError('network_error')), \
+         patch.object(flow, 'reply', side_effect=AtendimentoIAError('http_400')), \
+         patch.object(flow, 'enqueue_pending') as enqueue, \
          patch.object(flow, 'consume_reset', return_value=True), \
          patch.object(flow, 'mark_reset') as mark, \
          patch.object(flow, 'render_reply') as render:
@@ -283,8 +287,25 @@ def test_failed_reply_keeps_reset_flag_for_next_attempt():
         )
 
     assert result['engine'] == 'flow'
+    enqueue.assert_not_called()
     mark.assert_called_once_with(7, 999)
     render.assert_not_called()
+
+
+def test_failed_reply_falls_back_when_retry_queue_is_unavailable():
+    manager = _manager()
+    with patch.object(flow, 'runtime_config', return_value=_cfg()), \
+         patch.object(flow, 'reply', side_effect=AtendimentoIAError('network_error')), \
+         patch.object(flow, 'enqueue_pending', return_value=None), \
+         patch.object(flow, 'consume_reset', return_value=True), \
+         patch.object(flow, 'mark_reset') as mark:
+        result = flow.handle_text(
+            manager, 7, 'token', {}, 999, _message(),
+            lambda: {'engine': 'flow'},
+        )
+
+    assert result['engine'] == 'flow'
+    mark.assert_called_once_with(7, 999)
 
 
 def test_fallback_result_is_normalized_to_avoid_double_processing():

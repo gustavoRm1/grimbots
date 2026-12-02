@@ -27,6 +27,23 @@ class AtendimentoIAError(Exception):
         super().__init__(self.message)
 
 
+RETRYABLE_CODES = ('timeout', 'network_error')
+
+
+def is_retryable_error(exc) -> bool:
+    """Só falha de rede/timeout ou HTTP 5xx justifica nova tentativa."""
+    code = str(getattr(exc, 'code', '') or '')
+    if code in RETRYABLE_CODES:
+        return True
+    if code.startswith('http_'):
+        try:
+            status = int(code.split('_', 1)[1])
+        except (IndexError, ValueError):
+            return False
+        return 500 <= status <= 599
+    return False
+
+
 @dataclass(frozen=True)
 class AtendimentoIAConfig:
     base_url: str
