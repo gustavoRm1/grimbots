@@ -1225,6 +1225,52 @@ def process_start_async(
         logger.error(f"❌ Erro em process_start_async: {e}", exc_info=True)
 
 
+def process_start_ai_async(
+    user_id: int,
+    bot_id: int,
+    token: str,
+    chat_id: int,
+    message: Dict[str, Any],
+):
+    """Abertura do Atendimento IA disparada pelo /start.
+
+    Roda na fila ``tasks`` para não prender o webhook por até 45 s. A chamada,
+    a entrega e a fila de retry são exatamente as do texto livre.
+    """
+    try:
+        app = _get_rq_app()
+        with app.app_context():
+            from internal_logic.core.models import Bot
+            from bot_manager import BotManager
+            from internal_logic.services.atendimento_ia_flow import handle_start
+
+            bot = db.session.get(Bot, bot_id)
+            if not bot:
+                logger.warning(f"⚠️ [Atendimento IA] /start sem bot {bot_id} - abertura ignorada")
+                return 'no_bot'
+
+            config = bot.config.to_dict() if bot.config else {}
+            manager = BotManager(
+                socketio=None, scheduler=None,
+                user_id=user_id or getattr(bot, 'user_id', None) or 1,
+            )
+            result = handle_start(
+                manager, bot_id, bot.token or token, config, int(chat_id), message or {},
+            )
+
+            if isinstance(result, dict) and result.get('queued'):
+                logger.warning(f"⏳ [Atendimento IA] abertura do /start na fila de retry (bot={bot_id} chat={chat_id})")
+                return 'queued'
+            if isinstance(result, dict) and result.get('error'):
+                logger.error(f"❌ [Atendimento IA] abertura do /start falhou ({result.get('error')}) bot={bot_id} chat={chat_id}")
+                return str(result.get('error'))
+            logger.info(f"🤖 [Atendimento IA] abertura do /start entregue (bot={bot_id} chat={chat_id})")
+            return 'sent'
+    except Exception as exc:
+        logger.error(f"❌ [Atendimento IA] erro na abertura do /start assíncrona: {exc}", exc_info=True)
+        return 'error'
+
+
 def process_telegram_message_async(bot_id: int, update_data: Dict[str, Any], token: str, config: Dict[str, Any]):
     """
     Processa mensagens do Telegram em background (Worker RQ).

@@ -14,6 +14,81 @@ from internal_logic.services.bot_messenger import checkActiveFlow
 
 logger = logging.getLogger(__name__)
 
+# 🤖 Atendimento IA: abertura disparada pelo /start (lead novo ou reengajamento)
+AI_START_DEDUPE_TTL_SECONDS = 30
+AI_START_DEDUPE_KEY = 'ai:start:{bot_id}:{chat_id}'
+
+
+def _ai_start_config(bot_id):
+    """Config do Atendimento IA do bot; None quando o modo não está ligado."""
+    try:
+        from flask import current_app, has_app_context
+        from internal_logic.services.atendimento_ia_flow import runtime_config
+
+        if has_app_context():
+            return runtime_config(bot_id)
+        with current_app.app_context():
+            return runtime_config(bot_id)
+    except Exception as exc:
+        logger.warning(f'⚠️ [Atendimento IA] falha ao ler config do /start: {exc}')
+        return None
+
+
+def _enqueue_ai_start(bot_manager, bot_id, token, config, chat_id, message) -> str:
+    """Enfileira a abertura do /start no Atendimento IA.
+
+    Devolve 'queued' (job agendado), 'skipped' (/start repetido dentro da janela
+    de dedupe), 'failed' (não deu para disparar) ou 'off' (IA desligada).
+    """
+    conn = get_redis_connection()
+    key = AI_START_DEDUPE_KEY.format(bot_id=bot_id, chat_id=chat_id)
+    if conn:
+        try:
+            if not conn.set(key, 1, nx=True, ex=AI_START_DEDUPE_TTL_SECONDS):
+                logger.info(
+                    f'⏭️ [Atendimento IA] /start repetido em <{AI_START_DEDUPE_TTL_SECONDS}s'
+                    f' - abertura ignorada (chat={chat_id})'
+                )
+                return 'skipped'
+        except Exception as exc:
+            logger.warning(f'⚠️ [Atendimento IA] falha no dedupe do /start: {exc}')
+
+    try:
+        from tasks_async import task_queue, process_start_ai_async
+        if task_queue:
+            task_queue.enqueue(
+                process_start_ai_async,
+                bot_manager.user_id or 0,
+                bot_id=bot_id,
+                token=token,
+                chat_id=chat_id,
+                message=message,
+            )
+            logger.info(f'🤖 [Atendimento IA] abertura do /start enfileirada (bot={bot_id} chat={chat_id})')
+            return 'queued'
+    except Exception as exc:
+        logger.warning(f'⚠️ [Atendimento IA] falha ao enfileirar abertura do /start: {exc}')
+
+    # Sem fila disponível: entrega inline para o lead não ficar mudo.
+    try:
+        from flask import current_app, has_app_context
+        from internal_logic.services.atendimento_ia_flow import handle_start
+
+        if has_app_context():
+            handle_start(bot_manager, bot_id, token, config, chat_id, message)
+        else:
+            with current_app.app_context():
+                handle_start(bot_manager, bot_id, token, config, chat_id, message)
+        return 'queued'
+    except Exception as exc:
+        logger.warning(f'⚠️ [Atendimento IA] falha na abertura inline do /start: {exc}')
+        if conn:
+            try:
+                conn.delete(key)
+            except Exception:
+                pass
+        return 'failed'
+
 
 def handle_start_command(bot_manager, bot_id: int, token: str, config: Dict[str, Any],
                          chat_id: int, message: Dict[str, Any], start_param: str = None):
@@ -223,12 +298,26 @@ def handle_start_command(bot_manager, bot_id: int, token: str, config: Dict[str,
                 logger.warning(f"Erro ao enfileirar task async: {e}")
         
         # ============================================================================
+        # 🤖 ATENDIMENTO IA: abertura no evento /start (novo lead e reengajamento)
+        # ============================================================================
+        ai_start_status = 'off'
+        if _ai_start_config(bot_id):
+            ai_start_status = _enqueue_ai_start(
+                bot_manager, bot_id, token, config, chat_id, message
+            )
+
+        # ============================================================================
         # ✅ V8 ULTRA: Verificação centralizada de modo ativo
         # ============================================================================
         is_flow_active = checkActiveFlow(config)
         
         # ✅ CRÍTICO: Default é SEMPRE True para garantir que welcome seja enviado quando flow não está ativo
         should_send_welcome = True  # Default: enviar welcome (CRÍTICO para clientes sem fluxo)
+
+        # Com Atendimento IA ativo, a abertura da IA é a ÚNICA primeira mensagem.
+        if ai_start_status in ('queued', 'skipped'):
+            should_send_welcome = False
+            logger.info(f"🤖 [Atendimento IA] welcome_message suprimido - abertura da IA no /start ({ai_start_status})")
         
         logger.info(f"🔍 Verificação de modo: is_flow_active={is_flow_active}, should_send_welcome={should_send_welcome}")
         
@@ -282,8 +371,8 @@ def handle_start_command(bot_manager, bot_id: int, token: str, config: Dict[str,
         else:
             # ✅ Fluxo não está ativo - usar welcome_message normalmente
             logger.info(f"📝 Fluxo visual desabilitado ou vazio - usando welcome_message normalmente")
-            should_send_welcome = True
-            logger.info(f"✅ should_send_welcome confirmado como True (fluxo não ativo)")
+            should_send_welcome = ai_start_status not in ('queued', 'skipped')
+            logger.info(f"✅ should_send_welcome={should_send_welcome} (fluxo não ativo, ia_start={ai_start_status})")
         
         # ============================================================================
         # ✅ QI 200: ENVIAR MENSAGEM IMEDIATAMENTE (<50ms)
