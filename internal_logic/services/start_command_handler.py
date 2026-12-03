@@ -40,6 +40,11 @@ def _enqueue_ai_start(bot_manager, bot_id, token, config, chat_id, message) -> s
     Devolve 'queued' (job agendado), 'skipped' (/start repetido dentro da janela
     de dedupe), 'failed' (não deu para disparar) ou 'off' (IA desligada).
     """
+    # Guarda obrigatória: sem IA ligada nada é enfileirado e o fluxo tradicional
+    # segue normalmente (senão um bot sem IA ficaria mudo no /start).
+    if not _ai_start_config(bot_id):
+        return 'off'
+
     conn = get_redis_connection()
     key = AI_START_DEDUPE_KEY.format(bot_id=bot_id, chat_id=chat_id)
     if conn:
