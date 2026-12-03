@@ -424,6 +424,14 @@ def _schedule_next_job(key, func, interval_seconds):
 
 _ensure_periodic_reconciliations_scheduled()
 
+# Keep-alive da conexão com o Atendimento IA: 1 GET /health por minuto na fila
+# marathon, que é a única com scheduler. Mantém o túnel quente e vigia o LLM.
+try:
+    from internal_logic.services.atendimento_ia_keepalive import schedule_next as _schedule_ai_keepalive
+    _schedule_ai_keepalive()
+except Exception:
+    pass
+
 
 def _ensure_aux_tables() -> None:
     """Garante que tabelas auxiliares de webhook existam (create if not)."""

@@ -429,6 +429,16 @@ def deliver_reply(manager, bot_id, token, chat_id, message, config, payload, but
             action = button_action
     checkout = _start_checkout(manager, token, chat_id, message, bot_id, action, payload) if action else None
 
+    if not (
+        payload.get('bubbles') or payload.get('media')
+        or payload.get('buttons') or action
+    ):
+        # Sem isso, "200 com zero bubbles" (ex.: lead_bloqueado) passa batido.
+        logger.warning(
+            '⚠️ [Atendimento IA] resposta sem conteúdo (chat=%s stage=%s reason=%s) — nada enviado',
+            chat_id, payload.get('stage'), payload.get('reason'),
+        )
+
     result = {'processed': True, 'engine': 'atendimento_ia', 'checkout': checkout}
     if payload.get('fallback'):
         result['fallback'] = True

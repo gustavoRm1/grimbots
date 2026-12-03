@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
+from internal_logic.services import atendimento_ia_service as svc
 from internal_logic.services.atendimento_ia_service import (
     AtendimentoIAError,
     build_config,
@@ -25,15 +26,30 @@ def _config(**overrides):
     return build_config(values)
 
 
+def _session(post=None, get=None, post_error=None, get_error=None):
+    """Sessão HTTP falsa: o cliente agora reaproveita conexão (keep-alive)."""
+    session = Mock()
+    if post_error is not None:
+        session.post.side_effect = post_error
+    else:
+        session.post.return_value = post
+    if get_error is not None:
+        session.get.side_effect = get_error
+    else:
+        session.get.return_value = get
+    return session
+
+
 def test_reply_posts_expected_payload_with_bearer_and_45s_timeout():
     cfg = _config()
     response = Mock(status_code=200)
     response.json.return_value = {'bubbles': ['oi'], 'delays': [0.0]}
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response) as post:
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         result = reply(cfg, 123, 'quanto custa?', 'João', 'joao', reset=True)
 
     assert result['bubbles'] == ['oi']
-    post.assert_called_once_with(
+    session.post.assert_called_once_with(
         'https://ia.example.com/v1/reply',
         json={
             'bot_id': 'bot-1',
@@ -50,10 +66,8 @@ def test_reply_posts_expected_payload_with_bearer_and_45s_timeout():
 
 def test_reply_raises_on_timeout():
     cfg = _config()
-    with patch(
-        'internal_logic.services.atendimento_ia_service.requests.post',
-        side_effect=requests.exceptions.Timeout('timeout'),
-    ):
+    session = _session(post_error=requests.exceptions.Timeout('timeout'))
+    with patch.object(svc, '_http', return_value=session):
         with pytest.raises(AtendimentoIAError) as exc:
             reply(cfg, 123, 'oi')
 
@@ -63,19 +77,21 @@ def test_reply_raises_on_timeout():
 def test_reply_raises_on_http_error_without_retry():
     cfg = _config()
     response = Mock(status_code=500, text='boom')
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response) as post:
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         with pytest.raises(AtendimentoIAError) as exc:
             reply(cfg, 123, 'oi')
 
     assert exc.value.code == 'http_500'
-    assert post.call_count == 1
+    assert session.post.call_count == 1
 
 
 def test_reply_raises_on_invalid_json():
     cfg = _config()
     response = Mock(status_code=200)
     response.json.side_effect = ValueError('bad json')
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response):
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         with pytest.raises(AtendimentoIAError) as exc:
             reply(cfg, 123, 'oi')
 
@@ -87,7 +103,8 @@ def test_reply_accepts_fallback_response_without_special_behavior():
     payload = {'bubbles': ['roteiro'], 'delays': [], 'fallback': True}
     response = Mock(status_code=200)
     response.json.return_value = payload
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response):
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         assert reply(cfg, 123, 'oi') == payload
 
 
@@ -95,10 +112,11 @@ def test_send_event_uses_exact_amount_in_cents():
     cfg = _config()
     response = Mock(status_code=200)
     response.json.return_value = {}
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response) as post:
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         assert send_event(cfg, 123, 'purchase', 'vit', 2490) is True
 
-    post.assert_called_once_with(
+    session.post.assert_called_once_with(
         'https://ia.example.com/v1/events',
         json={
             'bot_id': 'bot-1',
@@ -116,10 +134,11 @@ def test_send_event_omits_none_optional_fields():
     cfg = _config()
     response = Mock(status_code=200)
     response.json.return_value = {}
-    with patch('internal_logic.services.atendimento_ia_service.requests.post', return_value=response) as post:
+    session = _session(post=response)
+    with patch.object(svc, '_http', return_value=session):
         send_event(cfg, 123, 'blocked')
 
-    assert post.call_args.kwargs['json'] == {
+    assert session.post.call_args.kwargs['json'] == {
         'bot_id': 'bot-1', 'chat_id': 123, 'event': 'blocked'
     }
 
@@ -137,10 +156,11 @@ def test_health_has_no_auth_header():
     cfg = _config()
     response = Mock(status_code=200)
     response.json.return_value = {'status': 'ok'}
-    with patch('internal_logic.services.atendimento_ia_service.requests.get', return_value=response) as get:
+    session = _session(get=response)
+    with patch.object(svc, '_http', return_value=session):
         assert health(cfg) == {'status': 'ok'}
 
-    get.assert_called_once_with(
+    session.get.assert_called_once_with(
         'https://ia.example.com/health', timeout=5, headers=None
     )
 
