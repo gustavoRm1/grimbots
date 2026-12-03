@@ -136,10 +136,12 @@ def schedule_next(interval_seconds: int = INTERVAL_SECONDS) -> bool:
             return False
         if not conn.set(NEXT_LOCK, '1', nx=True, ex=interval_seconds * 2):
             return False
+        # job_id fixo fazia o RQ reutilizar o job já finalizado e a rodada
+        # seguinte só rodava ~2 min depois. ID único + lock = 1x/minuto.
         marathon_queue.enqueue_in(
             timedelta(seconds=interval_seconds),
             run_ai_health_ping,
-            job_id='gb:ai:keepalive:next',
+            job_id=f'gb:ai:keepalive:{int(time.time())}',
         )
         return True
     except Exception as exc:
