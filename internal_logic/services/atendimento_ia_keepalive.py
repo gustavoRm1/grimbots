@@ -134,7 +134,10 @@ def schedule_next(interval_seconds: int = INTERVAL_SECONDS) -> bool:
         conn = _redis()
         if not marathon_queue or not conn:
             return False
-        if not conn.set(NEXT_LOCK, '1', nx=True, ex=interval_seconds * 2):
+        # O lock precisa expirar ANTES da próxima rodada; com 2x o intervalo
+        # ele bloqueava o próprio reagendamento e o ping caía para 120s.
+        lock_ttl = max(10, interval_seconds - 10)
+        if not conn.set(NEXT_LOCK, '1', nx=True, ex=lock_ttl):
             return False
         # job_id fixo fazia o RQ reutilizar o job já finalizado e a rodada
         # seguinte só rodava ~2 min depois. ID único + lock = 1x/minuto.
