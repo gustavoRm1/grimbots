@@ -1,5 +1,6 @@
 """Fila de retry do /v1/reply: backoff, TTL, última mensagem por chat."""
 import json
+import sys
 import time
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
@@ -211,3 +212,15 @@ def test_run_retry_descarta_quando_a_ia_foi_desligada_no_bot():
 
     reply_mock.assert_not_called()
     assert conn.hget('ai:retry:pending:7', '999') is None
+
+
+def test_schedule_usa_a_fila_com_scheduler():
+    fake_queue = Mock()
+    fake_tasks_async = Mock(marathon_queue=fake_queue)
+    with patch.dict(sys.modules, {'tasks_async': fake_tasks_async}):
+        assert retry._schedule(7, '999', _record(seq=1)) is True
+
+    args = fake_queue.enqueue_in.call_args.args
+    assert args[0] == retry.timedelta(seconds=30)
+    assert args[1] is retry.run_retry
+    assert args[2:] == (7, '999', 1)
