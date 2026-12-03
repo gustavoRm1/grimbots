@@ -111,7 +111,8 @@ def test_enqueue_ai_start_agenda_job_uma_vez():
     redis = _FakeRedis()
     queue = Mock()
 
-    with patch.object(start_handler, 'get_redis_connection', return_value=redis), \
+    with patch.object(start_handler, '_ai_start_config', return_value=object()), \
+         patch.object(start_handler, 'get_redis_connection', return_value=redis), \
          patch.dict(sys.modules, {'tasks_async': _fake_tasks(queue)}):
         status = start_handler._enqueue_ai_start(
             _manager(), 136, 'token', {}, 555, _message()
@@ -130,7 +131,8 @@ def test_enqueue_ai_start_ignora_start_repetido_na_janela():
     redis = _FakeRedis()
     queue = Mock()
 
-    with patch.object(start_handler, 'get_redis_connection', return_value=redis), \
+    with patch.object(start_handler, '_ai_start_config', return_value=object()), \
+         patch.object(start_handler, 'get_redis_connection', return_value=redis), \
          patch.dict(sys.modules, {'tasks_async': _fake_tasks(queue)}):
         primeiro = start_handler._enqueue_ai_start(
             _manager(), 136, 'token', {}, 555, _message()
@@ -154,7 +156,8 @@ def test_enqueue_ai_start_entrega_inline_sem_fila():
 
     app.app_context = app_context
 
-    with patch.object(start_handler, 'get_redis_connection', return_value=redis), \
+    with patch.object(start_handler, '_ai_start_config', return_value=object()), \
+         patch.object(start_handler, 'get_redis_connection', return_value=redis), \
          patch.dict(sys.modules, {'tasks_async': _fake_tasks(None)}), \
          patch('flask.has_app_context', return_value=False), \
          patch('flask.current_app', app), \
@@ -313,3 +316,18 @@ def test_cliente_reutiliza_a_mesma_sessao_http():
     from internal_logic.services import atendimento_ia_service as svc
 
     assert svc._http() is svc._http()
+
+
+def test_enqueue_ai_start_devolve_off_quando_ia_desligada():
+    """Bot sem IA não pode enfileirar nada: o fluxo tradicional precisa rodar."""
+    from internal_logic.services import start_command_handler as sch
+
+    manager = Mock()
+    with patch.object(sch, '_ai_start_config', return_value=None), \
+         patch.object(sch, 'get_redis_connection') as redis_mock, \
+         patch('tasks_async.task_queue') as queue_mock:
+        status = sch._enqueue_ai_start(manager, 45, 'tok', {}, 555, _message())
+
+    assert status == 'off'
+    redis_mock.assert_not_called()
+    queue_mock.enqueue.assert_not_called()
