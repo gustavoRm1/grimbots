@@ -12,8 +12,9 @@ Regras do contrato com o time da IA (inalterado):
   é retentada (gravação por chat sobrescreve a anterior);
 - mensagem com mais de 24 h na fila é descartada sem reengajamento.
 
-O job roda no worker RQ (fila ``tasks``), o mesmo que já processa mensagens do
-Telegram, e entrega a resposta pelo render normal do atendimento IA.
+O job roda no worker RQ da fila ``marathon`` — a única com --with-scheduler
+em produção — e entrega a resposta pelo render normal do atendimento IA.
+Se outra fila passar a ter scheduler, trocar ``REPLY_QUEUE_NAME`` aqui.
 """
 import json
 import logging
@@ -36,7 +37,7 @@ QUEUE_TTL_SECONDS = 24 * 60 * 60
 # Backoff em segundos: cobre a queda curta e depois espaça até 30 min.
 BACKOFF_SECONDS = (30, 60, 120, 300, 600, 1200, 1800)
 
-REPLY_QUEUE_NAME = 'tasks'
+REPLY_QUEUE_NAME = 'marathon'
 PENDING_KEY = 'ai:retry:pending:{bot_id}'
 SEQ_KEY = 'ai:retry:seq'
 
@@ -149,18 +150,18 @@ def clear_pending(bot_id, chat_id) -> None:
 def _schedule(bot_id, chat_id, record: Dict[str, Any]) -> bool:
     """Agenda a próxima tentativa via rq-scheduler (mesmo esquema dos timers)."""
     try:
-        from tasks_async import task_queue
+        from tasks_async import marathon_queue
     except Exception as exc:
         logger.warning(f'⚠️ [Atendimento IA] fila RQ indisponível: {exc}')
         return False
-    if not task_queue:
-        logger.warning('⚠️ [Atendimento IA] task_queue nula — retry não agendado')
+    if not marathon_queue:
+        logger.warning('⚠️ [Atendimento IA] marathon_queue nula — retry não agendado')
         return False
 
     attempt = int(record.get('attempt') or 0)
     delay = next_backoff(attempt)
     try:
-        task_queue.enqueue_in(
+        marathon_queue.enqueue_in(
             timedelta(seconds=delay),
             run_retry,
             int(bot_id),
