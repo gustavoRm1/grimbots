@@ -207,3 +207,109 @@ def test_process_start_ai_async_monta_bridge_e_chama_handle_start():
     assert args[1] == 136
     assert args[2] == 'tok'
     assert args[4] == 555
+
+
+# ---------------------------------------------------------------------------
+# Flow Engine: /start do bot com fluxo ativo (caminho real de produção)
+# ---------------------------------------------------------------------------
+from internal_logic.services.flow_engine_router_v8 import MessageRouterV8
+from internal_logic.services import atendimento_ia_keepalive as keepalive
+
+
+def _router():
+    manager = Mock()
+    return manager, MessageRouterV8(manager)
+
+
+def test_flow_engine_start_abre_ia_e_nao_executa_o_fluxo():
+    manager, router = _router()
+
+    with patch(
+        'internal_logic.services.start_command_handler.enqueue_ai_start',
+        return_value='queued',
+    ) as enqueue:
+        result = router._process_via_flow_engine(
+            136, 'tok', {}, 555, '555', _message(), 'start', None,
+        )
+
+    assert result == {
+        'processed': True, 'engine': 'atendimento_ia', 'action': 'ai_start',
+    }
+    enqueue.assert_called_once()
+    assert enqueue.call_args.args[1] == 136
+    manager._execute_flow.assert_not_called()
+
+
+def test_flow_engine_start_mantem_fluxo_quando_ia_esta_desligada():
+    manager, router = _router()
+
+    with patch(
+        'internal_logic.services.start_command_handler.enqueue_ai_start',
+        return_value='off',
+    ):
+        result = router._process_via_flow_engine(
+            45, 'tok', {}, 555, '555', _message(), 'start', None,
+        )
+
+    assert result['action'] == 'flow_restarted'
+    manager._execute_flow.assert_called_once()
+
+
+def test_flow_engine_start_cai_no_fluxo_quando_enfileiramento_falha():
+    manager, router = _router()
+
+    with patch(
+        'internal_logic.services.start_command_handler.enqueue_ai_start',
+        side_effect=RuntimeError('redis fora'),
+    ):
+        result = router._process_via_flow_engine(
+            136, 'tok', {}, 555, '555', _message(), 'start', None,
+        )
+
+    assert result['action'] == 'flow_restarted'
+    manager._execute_flow.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Keep-alive da conexão com a API de IA
+# ---------------------------------------------------------------------------
+def test_keepalive_ping_ok_quando_health_responde():
+    with patch.object(flow, 'runtime_config', return_value=_cfg()), \
+         patch(
+             'internal_logic.services.atendimento_ia_service.health',
+             return_value={
+                 'status': 'ok', 'llm_writes': True, 'fila_llm': 0, 'model': 'x',
+             },
+         ):
+        state = keepalive.ping_bot(136)
+
+    assert state['ok'] is True
+    assert state['status'] == 'ok'
+    assert state['llm_writes'] is True
+
+
+def test_keepalive_ping_marca_fora_quando_health_falha():
+    with patch.object(flow, 'runtime_config', return_value=_cfg()), \
+         patch(
+             'internal_logic.services.atendimento_ia_service.health',
+             side_effect=RuntimeError('tunel caido'),
+         ):
+        state = keepalive.ping_bot(136)
+
+    assert state['ok'] is False
+    assert 'tunel caido' in state['error']
+
+
+def test_keepalive_ping_sem_config_nao_chama_api():
+    with patch.object(flow, 'runtime_config', return_value=None), \
+         patch('internal_logic.services.atendimento_ia_service.health') as health_mock:
+        state = keepalive.ping_bot(9)
+
+    assert state['status'] == 'disabled'
+    health_mock.assert_not_called()
+
+
+def test_cliente_reutiliza_a_mesma_sessao_http():
+    from internal_logic.services import atendimento_ia_service as svc
+
+    assert svc._http() is svc._http()

@@ -6,14 +6,34 @@ Qualquer falha é propagada como AtendimentoIAError para o chamador decidir
 pelo fallback (fluxo normal do bot), sem retry e sem travar outros leads.
 """
 import logging
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import requests
+from requests.adapters import HTTPAdapter
 
 logger = logging.getLogger(__name__)
 
 REPLY_TIMEOUT_SECONDS = 45
+
+# Conexão reaproveitada: sem isso cada mensagem abre um TLS novo e o túnel
+# esfria. A sessão é por thread (requests.Session não é thread-safe) e o pool
+# é pequeno para não segurar conexão à toa de nenhum dos lados.
+_HTTP = threading.local()
+
+
+def _http() -> requests.Session:
+    session = getattr(_HTTP, 'session', None)
+    if session is None:
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4, pool_block=False)
+        session.mount('https://', adapter)
+        session.mount('http://', adapter)
+        session.headers.update({'Connection': 'keep-alive'})
+        _HTTP.session = session
+    return session
 EVENT_TIMEOUT_SECONDS = 10
 HEALTH_TIMEOUT_SECONDS = 5
 
@@ -110,8 +130,9 @@ def reply(
         'username': username or '',
         'reset': bool(reset),
     }
+    started = time.monotonic()
     try:
-        response = requests.post(
+        response = _http().post(
             f'{cfg.base_url}/v1/reply',
             json=payload,
             headers=_headers(cfg),
@@ -125,6 +146,12 @@ def reply(
     data = _check_response(response, '/v1/reply')
     if not isinstance(data.get('bubbles'), list):
         raise AtendimentoIAError('invalid_response', '/v1/reply: faltou bubbles')
+    logger.info(
+        '🤖 [Atendimento IA] reply chat=%s %sms stage=%s reason=%s bubbles=%s buttons=%s',
+        chat_id, int((time.monotonic() - started) * 1000),
+        data.get('stage'), data.get('reason'),
+        len(data.get('bubbles') or []), len(data.get('buttons') or []),
+    )
     if data.get('fallback'):
         logger.info('🤖 [Atendimento IA] resposta em fallback de roteiro (fallback=true)')
     return data
@@ -149,7 +176,7 @@ def send_event(
     if amount_cents is not None:
         payload['amount'] = amount_cents
     try:
-        response = requests.post(
+        response = _http().post(
             f'{cfg.base_url}/v1/events',
             json=payload,
             headers=_headers(cfg),
@@ -184,7 +211,7 @@ def health(config: Optional[AtendimentoIAConfig]) -> Dict[str, Any]:
     """GET /health — sem autenticação."""
     cfg = _require_config(config)
     try:
-        response = requests.get(
+        response = _http().get(
             f'{cfg.base_url}/health',
             timeout=HEALTH_TIMEOUT_SECONDS,
             headers=None,

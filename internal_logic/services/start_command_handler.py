@@ -90,6 +90,20 @@ def _enqueue_ai_start(bot_manager, bot_id, token, config, chat_id, message) -> s
         return 'failed'
 
 
+def ai_start_enabled(bot_id) -> bool:
+    """True quando o bot está com o Atendimento IA ligado e configurado."""
+    return bool(_ai_start_config(bot_id))
+
+
+def enqueue_ai_start(bot_manager, bot_id, token, config, chat_id, message) -> str:
+    """Ponto único para a abertura da IA no /start.
+
+    Usado pelos dois motores (tradicional e Flow Engine). Devolve 'queued',
+    'skipped', 'failed' ou 'off' (ver _enqueue_ai_start).
+    """
+    return _enqueue_ai_start(bot_manager, bot_id, token, config, chat_id, message)
+
+
 def handle_start_command(bot_manager, bot_id: int, token: str, config: Dict[str, Any],
                          chat_id: int, message: Dict[str, Any], start_param: str = None):
     try:

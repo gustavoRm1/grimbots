@@ -285,6 +285,26 @@ class MessageRouterV8:
             if message_type == "start":
                 # Comando /start: reiniciar flow do início
                 logger.info(f"⭐ [FLOW ENGINE] Comando /start - Reiniciando flow")
+
+                # 🤖 Atendimento IA: a abertura da persona é a primeira mensagem.
+                # Sem isso o step 'ai' do fluxo é pulado e o lead fica mudo.
+                ai_status = 'off'
+                try:
+                    from internal_logic.services.start_command_handler import enqueue_ai_start
+                    ai_status = enqueue_ai_start(
+                        self.bot_manager, bot_id, token, config, chat_id, message
+                    )
+                except Exception as exc:
+                    logger.warning(f"⚠️ [Atendimento IA] falha ao abrir o /start no flow: {exc}")
+
+                if ai_status in ('queued', 'skipped'):
+                    # A IA assume a abertura: não executar o fluxo para não duplicar.
+                    return {
+                        'processed': True,
+                        'engine': 'atendimento_ia',
+                        'action': 'ai_start'
+                    }
+
                 self.bot_manager._execute_flow(bot_id, token, config, chat_id, telegram_user_id)
                 return {
                     'processed': True,
