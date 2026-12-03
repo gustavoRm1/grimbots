@@ -509,6 +509,21 @@ def handle_text(
         return {'processed': True, 'engine': 'atendimento_ia', 'error': 'render_failed'}
 
 
+def handle_start(manager, bot_id, token, config, chat_id, message):
+    """Abertura do Atendimento IA no evento /start (lead novo ou reengajamento).
+
+    O contrato trata text='/start' como caso especial e devolve a abertura fixa
+    da persona. Reaproveita o caminho do texto livre — timeout, fila de retry e
+    entrega — sem consumir reset e sem tratar opt-out: o lead pediu para
+    começar de novo, então a abertura sempre sai.
+    """
+    return handle_text(
+        manager, bot_id, token, config, chat_id, message,
+        fallback=lambda: {'processed': True, 'engine': 'flow'},
+        text_override='/start',
+    )
+
+
 def handle_callback(
     manager,
     bot_id,
