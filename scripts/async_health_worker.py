@@ -51,6 +51,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# httpx/httpcore logam a URL completa em INFO e a URL da API do Telegram
+# carrega o token do bot. Silenciar em WARNING evita credencial em log.
+logging.getLogger('httpx').setLevel(logging.WARNING)
+logging.getLogger('httpcore').setLevel(logging.WARNING)
+
 # Adicionar raiz do projeto ao path
 script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(script_dir)
