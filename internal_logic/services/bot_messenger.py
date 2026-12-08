@@ -83,22 +83,15 @@ class BotMessenger:
         is_inline = any('callback_data' in btn or 'url' in btn for btn in buttons)
         
         if is_inline:
+            # Um botao por linha: lado a lado o Telegram trunca o rotulo
+            # e o texto fica ilegivel no celular.
             inline_keyboard = []
-            row = []
             
             for btn in buttons:
                 if 'url' in btn:
-                    row.append({'text': btn['text'], 'url': btn['url']})
+                    inline_keyboard.append([{'text': btn['text'], 'url': btn['url']}])
                 elif 'callback_data' in btn:
-                    row.append({'text': btn['text'], 'callback_data': btn['callback_data']})
-                
-                # Máximo 3 botões por linha para inline
-                if len(row) == 3:
-                    inline_keyboard.append(row)
-                    row = []
-            
-            if row:
-                inline_keyboard.append(row)
+                    inline_keyboard.append([{'text': btn['text'], 'callback_data': btn['callback_data']}])
             
             return {'inline_keyboard': inline_keyboard}
         else:
