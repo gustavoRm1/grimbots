@@ -361,6 +361,26 @@ def pricing_md():
     return resp
 
 
+# O navegador pede /favicon.ico por padrão em toda aba; sem rota cada visita
+# gerava um 404 (8k nas últimas 200k requisições do access log). O ícone é
+# gerado inline em SVG, sem arquivo novo em static/.
+_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect width='64' height='64' rx='14' fill='#FFB800'/>"
+    "<text x='32' y='46' font-size='38' text-anchor='middle' fill='#111827'"
+    ">\U0001F916</text></svg>"
+)
+
+
+@public_bp.route('/favicon.ico')
+def favicon():
+    """Favicon (evita 404 de navegador em toda visita)."""
+    resp = make_response(_FAVICON_SVG)
+    resp.headers['Content-Type'] = 'image/svg+xml'
+    resp.headers['Cache-Control'] = 'public, max-age=604800, immutable'
+    return resp
+
+
 @public_bp.route('/robots.txt')
 def robots_txt():
     """robots.txt for search engines"""
