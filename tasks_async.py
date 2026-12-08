@@ -380,11 +380,13 @@ def schedule_archival_jobs():
         _r = _Redis.from_url(os.environ.get('REDIS_URL', 'redis://localhost:6379/0'))
         from rq_scheduler import Scheduler
         scheduler = Scheduler(queue_name='marathon', connection=_r)
+        # rq_scheduler antigo (esta versao) nao aceita replace_existing no
+        # cron(); recriar com o mesmo id e o proprio schedule() que atualiza o
+        # score (zadd sobrescreve), entao a chamada segue idempotente.
         scheduler.cron(
             '0 6 * * *',
             archive_old_data,
-            id='archive_old_data_daily',
-            replace_existing=True
+            id='archive_old_data_daily'
         )
         logger.info("📅 Archival diário agendado (03:00 BRT)")
     except Exception as e:
