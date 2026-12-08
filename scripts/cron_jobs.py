@@ -21,6 +21,7 @@ Jobs disponíveis:
   - update_ranking
   - health_check_pools
   - remarketing_campaigns
+  - archive_old_data  (arquiva bot_messages >90d e webhook_events >30d)
   - reconcile_all  (roda todos os reconciliadores)
 """
 
@@ -159,6 +160,18 @@ def remarketing_campaigns():
     run_with_context(check_scheduled_remarketing_campaigns, "remarketing_campaigns")
 
 
+def archive_old_data():
+    """Arquiva dados antigos em lotes (bot_messages >90d, webhook_events >30d).
+
+    A funcao de tasks_async cria o proprio app/pool RQ, entao NAO passa por
+    run_with_context (evita duas apps na mesma execucao).
+    """
+    from tasks_async import archive_old_data as _archive
+    logger.info("🚀 Iniciando job: archive_old_data")
+    _archive()
+    logger.info("✅ Job archive_old_data concluído")
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -181,6 +194,7 @@ def main():
         'update_ranking': update_ranking,
         'health_check_pools': health_check_pools,
         'remarketing_campaigns': remarketing_campaigns,
+        'archive_old_data': archive_old_data,
     }
     
     if job_name not in jobs:
