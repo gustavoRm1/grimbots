@@ -300,56 +300,74 @@ def archive_old_data():
         cutoff_90d = datetime.datetime.utcnow() - datetime.timedelta(days=90)
         cutoff_30d = datetime.datetime.utcnow() - datetime.timedelta(days=30)
 
-        # 1. Archive bot_messages (> 90 dias)
-        try:
-            sql_archive = text("""
-                INSERT INTO bot_messages_archive
-                SELECT *, NOW() as archived_at FROM bot_messages
-                WHERE created_at < :cutoff
-                LIMIT 50000
-            """)
-            sql_delete = text("""
+        # Cada lote: DELETE ... RETURNING + INSERT no archive na MESMA instrucao
+        # (atômico). O INSERT usa SELECT * -> se uma coluna nova entrar em
+        # bot_messages/webhook_events, a coluna archived_at precisa continuar
+        # sendo a ultima da tabela de archive.
+        sql_move_msgs = text("""
+            WITH moved AS (
                 DELETE FROM bot_messages
                 WHERE id IN (
-                    SELECT id FROM bot_messages_archive
-                    WHERE archived_at > NOW() - INTERVAL '1 minute'
+                    SELECT id FROM bot_messages
+                    WHERE created_at < :cutoff
+                    ORDER BY id
+                    LIMIT :batch
                 )
-            """)
-            result = db.session.execute(sql_archive, {'cutoff': cutoff_90d})
-            archived = result.rowcount
-            if archived > 0:
-                db.session.execute(sql_delete)
+                RETURNING *
+            ), ins AS (
+                INSERT INTO bot_messages_archive SELECT *, NOW() FROM moved RETURNING 1
+            )
+            SELECT count(*) FROM ins
+        """)
+
+        # 1. Archive bot_messages (> 90 dias), em lotes
+        total_msgs = 0
+        try:
+            for _ in range(100):  # teto de seguranca: 2M linhas por execucao
+                moved = db.session.execute(
+                    sql_move_msgs, {'cutoff': cutoff_90d, 'batch': 20000}
+                ).scalar() or 0
                 db.session.commit()
-                logger.info(f"📦 Archival: {archived} bot_messages movidas para archive")
-            else:
-                db.session.commit()
+                total_msgs += moved
+                if moved:
+                    logger.info(f"📦 Archival bot_messages: lote de {moved} (total {total_msgs})")
+                if moved == 0:
+                    break
+            logger.info(f"✅ Archival bot_messages: {total_msgs} movidas para archive")
         except Exception as e:
             db.session.rollback()
             logger.error(f"❌ Archival bot_messages falhou: {e}")
 
-        # 2. Archive webhook_events (> 30 dias)
-        try:
-            sql_archive_wh = text("""
-                INSERT INTO webhook_events_archive
-                SELECT *, NOW() as archived_at FROM webhook_events
-                WHERE received_at < :cutoff
-                LIMIT 10000
-            """)
-            sql_delete_wh = text("""
+        sql_move_wh = text("""
+            WITH moved AS (
                 DELETE FROM webhook_events
                 WHERE id IN (
-                    SELECT id FROM webhook_events_archive
-                    WHERE archived_at > NOW() - INTERVAL '1 minute'
+                    SELECT id FROM webhook_events
+                    WHERE received_at < :cutoff
+                    ORDER BY id
+                    LIMIT :batch
                 )
-            """)
-            result = db.session.execute(sql_archive_wh, {'cutoff': cutoff_30d})
-            archived_wh = result.rowcount
-            if archived_wh > 0:
-                db.session.execute(sql_delete_wh)
+                RETURNING *
+            ), ins AS (
+                INSERT INTO webhook_events_archive SELECT *, NOW() FROM moved RETURNING 1
+            )
+            SELECT count(*) FROM ins
+        """)
+
+        # 2. Archive webhook_events (> 30 dias), em lotes
+        total_wh = 0
+        try:
+            for _ in range(100):
+                moved = db.session.execute(
+                    sql_move_wh, {'cutoff': cutoff_30d, 'batch': 5000}
+                ).scalar() or 0
                 db.session.commit()
-                logger.info(f"📦 Archival: {archived_wh} webhook_events movidas para archive")
-            else:
-                db.session.commit()
+                total_wh += moved
+                if moved:
+                    logger.info(f"📦 Archival webhook_events: lote de {moved} (total {total_wh})")
+                if moved == 0:
+                    break
+            logger.info(f"✅ Archival webhook_events: {total_wh} movidas para archive")
         except Exception as e:
             db.session.rollback()
             logger.error(f"❌ Archival webhook_events falhou: {e}")
