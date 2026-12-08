@@ -9,7 +9,7 @@ import os
 from flask import Flask, request
 from flask_sqlalchemy import SQLAlchemy
 from flask_socketio import SocketIO
-from flask_login import LoginManager
+from flask_login import LoginManager, current_user
 from flask_wtf.csrf import CSRFProtect
 from flask_limiter import Limiter
 
@@ -89,6 +89,22 @@ limiter = Limiter(
     default_limits=["200 per day", "50 per hour"],
     storage_uri=os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
 )
+
+
+@limiter.request_filter
+def _skip_limits_for_authenticated():
+    """Sessão logada fica fora do limite global.
+
+    default_limits do Flask-Limiter vale POR ENDPOINT, então "50 per hour"
+    derrubava polling do painel (ex.: api_verify_bots_status a cada 15s =
+    240/hora) e produzia 429 em uso normal. Rotas públicas continuam com os
+    limites explícitos (login, registro, /go/<slug>, webhooks, tracking),
+    que valem justamente para requisição sem sessão.
+    """
+    try:
+        return bool(current_user and current_user.is_authenticated)
+    except Exception:
+        return False
 
 
 def create_app(skip_sync_thread: bool = False, rq_pool: bool = False):
