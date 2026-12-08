@@ -2373,7 +2373,8 @@ def task_process_broadcast_campaign(campaign_id: int):
                     
                     # Adicionar botões se existir
                     if buttons:
-                        keyboard = {'inline_keyboard': [[{'text': btn.get('text', ''), 'callback_data': btn.get('callback_data', '')} for btn in buttons]]}
+                        # Um botao por linha (lado a lado trunca o texto no celular)
+                        keyboard = {'inline_keyboard': [[{'text': btn.get('text', ''), 'callback_data': btn.get('callback_data', '')}] for btn in buttons]}
                         data['reply_markup'] = json.dumps(keyboard)
                     
                     # Enviar mensagem
