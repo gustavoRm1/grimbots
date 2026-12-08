@@ -374,7 +374,14 @@ def archive_old_data():
 
 
 def schedule_archival_jobs():
-    """Agenda archival diário na marathon queue (03:00 BRT = 06:00 UTC)."""
+    """Registra o archival diário no rq_scheduler (03:00 BRT = 06:00 UTC).
+
+    ATENÇÃO: não existe daemon `rqscheduler` no container, então jobs
+    criados aqui NÃO disparam sozinhos (foi por isso que o archival ficou
+    meses sem rodar). O gatilho efetivo é o crontab:
+        0 6 * * * cron_jobs.py archive_old_data
+    Este registro é mantido apenas para o caso de o daemon ser ligado.
+    """
     try:
         from redis import Redis as _Redis
         _r = _Redis.from_url(os.environ.get('REDIS_URL', 'redis://localhost:6379/0'))
@@ -388,7 +395,7 @@ def schedule_archival_jobs():
             archive_old_data,
             id='archive_old_data_daily'
         )
-        logger.info("📅 Archival diário agendado (03:00 BRT)")
+        logger.info("📅 Archival diário registrado no rq_scheduler (sem daemon: quem dispara é o crontab)")
     except Exception as e:
         logger.error(f"❌ Falha ao agendar archival: {e}")
 
