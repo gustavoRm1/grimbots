@@ -105,8 +105,12 @@ class User(UserMixin, db.Model):
         return True  # Sem limite de bots no modelo de comissão
     
     def get_commission_balance(self):
-        """Retorna saldo de comissões a pagar"""
-        return self.total_commission_owed - self.total_commission_paid
+        """Retorna saldo de comissões a pagar.
+
+        Colunas antigas podem estar NULL (usuário criado antes do default),
+        e None - None derrubava /dashboard com TypeError.
+        """
+        return (self.total_commission_owed or 0.0) - (self.total_commission_paid or 0.0)
     
     def add_commission(self, sale_amount):
         """Adiciona comissão baseada no percentual sobre o valor da venda"""
