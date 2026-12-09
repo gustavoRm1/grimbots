@@ -6,7 +6,9 @@ Todas as extensões são inicializadas aqui sem o app, depois vinculadas via ini
 import ipaddress
 import logging
 import os
-from flask import Flask, request
+from urllib.parse import urlsplit
+
+from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from flask_socketio import SocketIO
 from flask_login import LoginManager, current_user
@@ -107,6 +109,64 @@ def _skip_limits_for_authenticated():
         return False
 
 
+# ============================================================================
+# GUARDA DE ORIGEM NAS ROTAS CSRF-EXEMPT
+# ============================================================================
+# 47 rotas usam @csrf.exempt (APIs JSON do painel, webhooks e o beacon de
+# tracking) e o .env de produção roda SESSION_COOKIE_SAMESITE=None. Sem
+# verificação nenhuma, uma página de terceiro conseguiria disparar escrita
+# autenticada cross-site. Navegador SEMPRE envia Origin em POST/PUT/PATCH/
+# DELETE cross-site, então comparar Origin/Referer com o host que atendeu
+# fecha o buraco sem tocar no front-end (que não manda o header CSRF em
+# todas as chamadas).
+_ORIGIN_GUARD_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
+_ORIGIN_GUARD_SKIP_ENDPOINTS = {
+    # Servidor-a-servidor: não têm Origin e já têm verificação própria
+    # (assinatura do gateway / secret do bot).
+    'webhooks.payment_webhook',
+    'telegram_webhooks.telegram_webhook',
+    # Reconciliação e rotas de entrega chamadas por servidor/gateway.
+    'delivery.delivery_page',
+}
+
+
+def _origin_guard():
+    """403 quando a escrita vem de origem diferente do host que atendeu."""
+    if request.method not in _ORIGIN_GUARD_METHODS:
+        return None
+    if request.endpoint in _ORIGIN_GUARD_SKIP_ENDPOINTS:
+        return None
+
+    declarada = (request.headers.get('Origin') or request.headers.get('Referer') or '').strip()
+    if not declarada:
+        # Cliente não-browser (curl, integração interna). Browser sempre
+        # declara origem em escrita cross-site, então deixar passar aqui não
+        # reabre o CSRF e evita quebrar integração que não manda o header.
+        return None
+
+    try:
+        origem_host = urlsplit(declarada).hostname or ''
+    except ValueError:
+        origem_host = ''
+
+    if origem_host in ('', 'null'):
+        logger.warning(f"🚫 Escrita com origem inválida ({declarada!r}) em {request.path}")
+        return jsonify({'error': 'Origem não permitida'}), 403
+
+    host = (request.host or '').split(':')[0].lower()
+    permitidos = {host}
+    extra = os.environ.get('CSRF_GUARD_ALLOWED_HOSTS', '')
+    permitidos.update(h.strip().lower() for h in extra.split(',') if h.strip())
+
+    if origem_host.lower() not in permitidos:
+        logger.warning(
+            f"🚫 CSRF cross-site bloqueado: origem={origem_host} host={host} "
+            f"rota={request.path} ip={request.remote_addr}"
+        )
+        return jsonify({'error': 'Origem não permitida'}), 403
+    return None
+
+
 def create_app(skip_sync_thread: bool = False, rq_pool: bool = False):
     """
     Application Factory Pattern — Cria e configura a aplicação Flask
@@ -157,6 +217,7 @@ def create_app(skip_sync_thread: bool = False, rq_pool: bool = False):
     csrf.init_app(app)
     app.config['RATELIMIT_HEADERS_ENABLED'] = True
     limiter.init_app(app)
+    app.before_request(_origin_guard)
     
     # Configurar login_manager
     login_manager.login_view = 'auth.login'
