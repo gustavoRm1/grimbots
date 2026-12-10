@@ -9,7 +9,8 @@ from flask import Blueprint, render_template, jsonify, request, redirect, url_fo
 from flask_login import login_required, current_user
 from internal_logic.core.extensions import db, csrf
 from internal_logic.core.models import (
-    Bot, RemarketingCampaign, RemarketingBlacklist, BotUser, Payment
+    Bot, RemarketingCampaign, RemarketingBlacklist, RemarketingSchedule,
+    BotUser, Payment, get_brazil_time
 )
 from internal_logic.services.remarketing_service import get_remarketing_service
 from datetime import datetime, timedelta
@@ -207,7 +208,7 @@ def create_remarketing_campaign(bot_id):
                 scheduled_at = datetime.fromisoformat(scheduled_at_str.replace('Z', '+00:00'))
                 
                 # Validar se está no futuro
-                if scheduled_at <= datetime.utcnow():
+                if scheduled_at <= get_brazil_time():
                     return jsonify({'error': 'A data e hora devem ser no futuro'}), 400
                 
                 status = 'scheduled'
@@ -290,7 +291,7 @@ def update_remarketing_campaign(bot_id, campaign_id):
                 if scheduled_at_str:
                     scheduled_at = datetime.fromisoformat(scheduled_at_str.replace('Z', '+00:00'))
                     
-                    if scheduled_at <= datetime.utcnow():
+                    if scheduled_at <= get_brazil_time():
                         return jsonify({'error': 'A data e hora devem ser no futuro'}), 400
                     
                     campaign.scheduled_at = scheduled_at
@@ -581,7 +582,7 @@ def create_general_remarketing():
             try:
                 scheduled_at_str = data.get('scheduled_at')
                 scheduled_at = datetime.fromisoformat(scheduled_at_str.replace('Z', '+00:00'))
-                if scheduled_at <= datetime.utcnow():
+                if scheduled_at <= get_brazil_time():
                     return jsonify({'error': 'A data e hora devem ser no futuro'}), 400
                 status = 'scheduled'
                 logger.info(f"📅 Campanha geral agendada para: {scheduled_at}")
@@ -642,4 +643,412 @@ def create_general_remarketing():
         return jsonify({'success': True, 'group_id': group_id, 'campaigns': created_campaigns, 'scheduled': status == 'scheduled'})
     except Exception as e:
         db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+# ============================================================================
+# SERIES DE REMARKETING RECORRENTE ("TODOS OS DIAS")
+# ============================================================================
+
+DIAS_LABEL = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab', 'Dom']
+
+
+def _validar_hora(valor):
+    """Aceita apenas 'HH:MM' entre 00:00 e 23:59."""
+    if not isinstance(valor, str):
+        return None
+    partes = valor.strip().split(':')
+    if len(partes) != 2:
+        return None
+    try:
+        hh, mm = int(partes[0]), int(partes[1])
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return '%02d:%02d' % (hh, mm)
+
+
+def _validar_dias(valor):
+    """Lista de inteiros 0..6 (0=segunda). Vazio/invalido -> todos os dias."""
+    if not isinstance(valor, (list, tuple)) or not valor:
+        return [0, 1, 2, 3, 4, 5, 6]
+    dias = []
+    for item in valor:
+        try:
+            d = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= d <= 6 and d not in dias:
+            dias.append(d)
+    return sorted(dias) or [0, 1, 2, 3, 4, 5, 6]
+
+
+def _stats_ultima_campanha(schedules):
+    """Enviados/vendas/receita da ultima execucao de cada serie."""
+    ids = [s.last_campaign_id for s in schedules if s.last_campaign_id]
+    if not ids:
+        return {}
+    return {
+        c.id: c
+        for c in RemarketingCampaign.query.filter(RemarketingCampaign.id.in_(ids)).all()
+    }
+
+
+@remarketing_bp.route('/scheduled')
+@login_required
+def remarketing_scheduled_page():
+    """Pagina das series recorrentes: o que vai disparar e quando."""
+    from internal_logic.services.remarketing_scheduler import estimate_audience
+
+    now = get_brazil_time()
+    bots = {b.id: b for b in Bot.query.filter_by(user_id=current_user.id).all()}
+
+    series = (
+        RemarketingSchedule.query
+        .filter(
+            RemarketingSchedule.user_id == current_user.id,
+            RemarketingSchedule.status != 'archived',
+        )
+        .order_by(RemarketingSchedule.next_run_at.asc())
+        .all()
+    )
+
+    stats = _stats_ultima_campanha(series)
+
+    grupos = {'hoje': [], 'amanha': [], 'semana': [], 'depois': [], 'pausadas': []}
+    execucoes_hoje = 0
+    execucoes_amanha = 0
+    ativas = 0
+
+    for serie in series:
+        item = {
+            'serie': serie,
+            'bot': bots.get(serie.bot_id),
+            'estimativa': estimate_audience(serie.bot_id, serie.payload),
+            'ultima': stats.get(serie.last_campaign_id),
+        }
+        if serie.status == 'active':
+            ativas += 1
+
+        if serie.status != 'active' or not serie.next_run_at:
+            grupos['pausadas'].append(item)
+            continue
+
+        delta = (serie.next_run_at.date() - now.date()).days
+        if delta <= 0:
+            grupos['hoje'].append(item)
+            execucoes_hoje += 1
+        elif delta == 1:
+            grupos['amanha'].append(item)
+            execucoes_amanha += 1
+        elif delta <= 7:
+            grupos['semana'].append(item)
+        else:
+            grupos['depois'].append(item)
+
+    # Resultado real das series nos ultimos 7 dias
+    janela = now - timedelta(days=7)
+    recentes = RemarketingCampaign.query.filter(
+        RemarketingCampaign.schedule_id.isnot(None),
+        RemarketingCampaign.created_at >= janela,
+    ).all()
+    vendas_7d = sum((c.total_sales or 0) for c in recentes)
+    receita_7d = sum((c.revenue_generated or 0) for c in recentes)
+    envios_7d = sum((c.total_sent or 0) for c in recentes)
+
+    return render_template(
+        'remarketing_scheduled.html',
+        grupos=grupos,
+        total_series=len(series),
+        series_ativas=ativas,
+        execucoes_hoje=execucoes_hoje,
+        execucoes_amanha=execucoes_amanha,
+        envios_7d=envios_7d,
+        vendas_7d=vendas_7d,
+        receita_7d=receita_7d,
+        dias_label=DIAS_LABEL,
+        agora=now,
+    )
+
+
+def _serie_para_json(serie, bot=None, estimativa=None, ultima=None, com_proximas=False):
+    from internal_logic.services.remarketing_scheduler import upcoming_runs
+
+    dados = serie.to_dict(estimate=estimativa)
+    dados['bot_name'] = getattr(bot, 'name', None) if bot else None
+    dados['payload'] = serie.payload or {}
+    if ultima is not None:
+        dados['last_campaign'] = {
+            'id': ultima.id,
+            'status': ultima.status,
+            'total_sent': ultima.total_sent or 0,
+            'total_clicks': ultima.total_clicks or 0,
+            'total_sales': ultima.total_sales or 0,
+            'revenue_generated': float(ultima.revenue_generated or 0),
+            'created_at': ultima.created_at.isoformat() if ultima.created_at else None,
+        }
+    else:
+        dados['last_campaign'] = None
+    if com_proximas:
+        dados['upcoming'] = [d.isoformat() for d in upcoming_runs(serie, days=14)]
+    return dados
+
+
+@remarketing_bp.route('/api/scheduled', methods=['GET'])
+@login_required
+@csrf.exempt
+def api_list_scheduled():
+    """Lista as series do usuario com estimativa de publico e ultima execucao."""
+    from internal_logic.services.remarketing_scheduler import estimate_audience
+
+    try:
+        series = (
+            RemarketingSchedule.query
+            .filter(
+                RemarketingSchedule.user_id == current_user.id,
+                RemarketingSchedule.status != 'archived',
+            )
+            .order_by(RemarketingSchedule.next_run_at.asc())
+            .all()
+        )
+        bots = {b.id: b for b in Bot.query.filter_by(user_id=current_user.id).all()}
+        stats = _stats_ultima_campanha(series)
+        return jsonify([
+            _serie_para_json(
+                serie,
+                bot=bots.get(serie.bot_id),
+                estimativa=estimate_audience(serie.bot_id, serie.payload),
+                ultima=stats.get(serie.last_campaign_id),
+                com_proximas=True,
+            )
+            for serie in series
+        ])
+    except Exception as e:
+        logger.error(f"Erro ao listar series de remarketing: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled', methods=['POST'])
+@login_required
+@csrf.exempt
+def api_create_scheduled():
+    """Cria uma serie recorrente. Aceita bot_ids[] para multi-bot (mesmo group_id)."""
+    from internal_logic.services.remarketing_scheduler import normalize_payload
+
+    try:
+        data = request.get_json() or {}
+
+        bot_ids = data.get('bot_ids') or []
+        if not bot_ids and data.get('bot_id'):
+            bot_ids = [data.get('bot_id')]
+        bot_ids = [int(b) for b in bot_ids if str(b).isdigit() or isinstance(b, int)]
+        if not bot_ids:
+            return jsonify({'error': 'Nenhum bot selecionado'}), 400
+
+        bots = Bot.query.filter(Bot.id.in_(bot_ids), Bot.user_id == current_user.id).all()
+        if len(bots) != len(set(bot_ids)):
+            return jsonify({'error': 'Bot nao encontrado ou sem permissao'}), 404
+
+        hora = _validar_hora(data.get('time_local') or data.get('time'))
+        if not hora:
+            return jsonify({'error': 'Hora invalida. Use o formato HH:MM'}), 400
+
+        dias = _validar_dias(data.get('weekdays'))
+        payload = normalize_payload(data)
+        if not payload.get('message'):
+            return jsonify({'error': 'Digite uma mensagem para o remarketing'}), 400
+
+        if not data.get('name'):
+            data['name'] = 'Remarketing diario %s' % hora
+
+        group_id = data.get('group_id') or str(uuid.uuid4())
+        now = get_brazil_time()
+
+        criadas = []
+        for bot in bots:
+            serie = RemarketingSchedule(
+                user_id=current_user.id,
+                bot_id=bot.id,
+                group_id=group_id,
+                name=(data.get('name') or 'Remarketing diario')[:200],
+                payload=payload,
+                time_local=hora,
+                weekdays=dias,
+                status='active',
+            )
+            serie.next_run_at = serie.next_run_from(now)
+            db.session.add(serie)
+            criadas.append(serie)
+
+        db.session.commit()
+
+        logger.info(
+            "Series de remarketing criadas: %s (user_id=%s, hora=%s, dias=%s)",
+            [c.id for c in criadas], current_user.id, hora, dias,
+        )
+
+        return jsonify({
+            'success': True,
+            'group_id': group_id,
+            'schedules': [_serie_para_json(c, com_proximas=True) for c in criadas],
+        }), 201
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao criar serie de remarketing: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>', methods=['PUT'])
+@login_required
+@csrf.exempt
+def api_update_scheduled(schedule_id):
+    """Edita nome, hora, dias e o conteudo da serie."""
+    from internal_logic.services.remarketing_scheduler import normalize_payload
+
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+
+        data = request.get_json() or {}
+        mudou_horario = False
+
+        if 'time_local' in data or 'time' in data:
+            hora = _validar_hora(data.get('time_local') or data.get('time'))
+            if not hora:
+                return jsonify({'error': 'Hora invalida. Use o formato HH:MM'}), 400
+            mudou_horario = mudou_horario or (hora != serie.time_local)
+            serie.time_local = hora
+
+        if 'weekdays' in data:
+            dias = _validar_dias(data.get('weekdays'))
+            mudou_horario = mudou_horario or (dias != serie.days_list())
+            serie.weekdays = dias
+
+        if data.get('name'):
+            serie.name = data['name'][:200]
+
+        if any(campo in data for campo in (
+            'message', 'media_url', 'media_type', 'audio_enabled', 'audio_url',
+            'buttons', 'target_audience', 'days_since_last_contact',
+            'exclude_buyers', 'cooldown_hours',
+        )):
+            serie.payload = normalize_payload({**(serie.payload or {}), **data})
+
+        if mudou_horario:
+            serie.next_run_at = serie.next_run_from(get_brazil_time())
+
+        db.session.commit()
+        return jsonify({'success': True, 'schedule': _serie_para_json(serie, com_proximas=True)})
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao editar serie {schedule_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>/pause', methods=['POST'])
+@login_required
+@csrf.exempt
+def api_pause_scheduled(schedule_id):
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+
+        serie.status = 'paused'
+        db.session.commit()
+        logger.info("Serie de remarketing %s pausada", serie.id)
+        return jsonify({'success': True, 'status': serie.status})
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao pausar serie {schedule_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>/resume', methods=['POST'])
+@login_required
+@csrf.exempt
+def api_resume_scheduled(schedule_id):
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+
+        serie.status = 'active'
+        serie.next_run_at = serie.next_run_from(get_brazil_time())
+        db.session.commit()
+        logger.info("Serie de remarketing %s retomada (proxima=%s)", serie.id, serie.next_run_at)
+        return jsonify({
+            'success': True,
+            'status': serie.status,
+            'next_run_at': serie.next_run_at.isoformat() if serie.next_run_at else None,
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao retomar serie {schedule_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>/run-now', methods=['POST'])
+@login_required
+@csrf.exempt
+def api_run_scheduled_now(schedule_id):
+    """Dispara a serie agora, sem mexer no horario programado."""
+    from internal_logic.services.remarketing_scheduler import dispatch_schedule
+
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+        if serie.status == 'archived':
+            return jsonify({'error': 'Serie arquivada'}), 400
+
+        campanha = dispatch_schedule(serie, advance=False)
+        if campanha is None:
+            return jsonify({'error': 'Bot da serie nao existe mais'}), 400
+
+        return jsonify({
+            'success': True,
+            'campaign_id': campanha.id,
+            'message': 'Campanha criada e enfileirada',
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao disparar serie {schedule_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>', methods=['DELETE'])
+@login_required
+@csrf.exempt
+def api_delete_scheduled(schedule_id):
+    """Arquiva a serie (nada e apagado do banco nem do historico)."""
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+
+        serie.status = 'archived'
+        db.session.commit()
+        logger.info("Serie de remarketing %s arquivada", serie.id)
+        return jsonify({'success': True, 'status': serie.status})
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao arquivar serie {schedule_id}: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500

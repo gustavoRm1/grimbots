@@ -1581,6 +1581,9 @@ class RemarketingCampaign(db.Model):
     
     # ✅ Agrupamento de campanhas multi-bot (Remarketing Geral)
     group_id = db.Column(db.String(50), index=True, nullable=True)
+
+    # ✅ Serie diaria que gerou esta campanha (NULL = campanha avulsa)
+    schedule_id = db.Column(db.Integer, index=True, nullable=True)
     
     # Configuração
     name = db.Column(db.String(200), nullable=False)
@@ -1656,6 +1659,8 @@ class RemarketingCampaign(db.Model):
         return {
             'id': self.id,
             'bot_id': self.bot_id,
+            'schedule_id': self.schedule_id,
+            'group_id': self.group_id,
             'name': self.name,
             'message': self.message,
             'media_url': self.media_url,
@@ -1751,6 +1756,118 @@ class RemarketingCampaign(db.Model):
         # Qualquer outro tipo, retornar lista vazia (fallback seguro)
         logging.getLogger(__name__).warning(f"⚠️ Tipo inesperado de buttons na campanha {self.id}: {type(self.buttons)}")
         return []
+
+class RemarketingSchedule(db.Model):
+    """Serie de remarketing recorrente (envio diario no mesmo horario).
+
+    Cada execucao gera uma RemarketingCampaign propria, para que contadores,
+    vendas e receita fiquem isolados por dia. A serie guarda apenas a receita
+    do disparo: mensagem, midia, botoes e segmentacao.
+    """
+    __tablename__ = 'remarketing_schedules'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    bot_id = db.Column(db.Integer, db.ForeignKey('bots.id'), nullable=False, index=True)
+    group_id = db.Column(db.String(50), index=True, nullable=True)
+
+    name = db.Column(db.String(200), nullable=False)
+    payload = db.Column(db.JSON, nullable=False, default=dict)
+
+    time_local = db.Column(db.String(5), nullable=False)          # 'HH:MM' horario de Brasilia
+    weekdays = db.Column(db.JSON, nullable=False, default=lambda: [0, 1, 2, 3, 4, 5, 6])  # 0=segunda ... 6=domingo
+
+    status = db.Column(db.String(16), nullable=False, default='active', index=True)  # active, paused, archived
+    next_run_at = db.Column(db.DateTime, nullable=False, index=True)
+    last_run_at = db.Column(db.DateTime)
+    last_campaign_id = db.Column(db.Integer)
+    runs_count = db.Column(db.Integer, nullable=False, default=0)
+
+    created_at = db.Column(db.DateTime, default=get_brazil_time, nullable=False)
+
+    bot = db.relationship('Bot', backref='remarketing_schedules')
+
+    __table_args__ = (
+        db.Index('idx_rm_sched_due', 'next_run_at', 'status'),
+        db.Index('idx_rm_sched_user', 'user_id', 'status'),
+    )
+
+    WEEKDAY_LABELS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab', 'Dom']
+
+    def _time_parts(self):
+        try:
+            hh, mm = (self.time_local or '').split(':')
+            hh, mm = int(hh), int(mm)
+            if 0 <= hh <= 23 and 0 <= mm <= 59:
+                return hh, mm
+        except Exception:
+            pass
+        return 9, 0
+
+    def days_list(self):
+        raw = self.weekdays
+        if isinstance(raw, str):
+            import json as _json
+            try:
+                raw = _json.loads(raw)
+            except Exception:
+                raw = None
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return [0, 1, 2, 3, 4, 5, 6]
+        dias = []
+        for item in raw:
+            try:
+                d = int(item)
+            except Exception:
+                continue
+            if 0 <= d <= 6 and d not in dias:
+                dias.append(d)
+        return sorted(dias) or [0, 1, 2, 3, 4, 5, 6]
+
+    def weekdays_label(self):
+        dias = self.days_list()
+        if len(dias) == 7:
+            return 'Todos os dias'
+        if dias == [0, 1, 2, 3, 4]:
+            return 'Seg a Sex'
+        return ', '.join(self.WEEKDAY_LABELS[d] for d in dias)
+
+    def next_run_from(self, now):
+        """Proximo horario valido depois de `now` (datetime naive em horario de Brasilia)."""
+        from datetime import datetime as _dt, timedelta as _td
+
+        dias = self.days_list()
+        hh, mm = self._time_parts()
+        for offset in range(0, 9):
+            dia = (now + _td(days=offset)).date()
+            if dia.weekday() not in dias:
+                continue
+            candidato = _dt(dia.year, dia.month, dia.day, hh, mm)
+            if candidato > now:
+                return candidato
+        return now + _td(days=1)
+
+    def to_dict(self, estimate=None):
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'bot_id': self.bot_id,
+            'group_id': self.group_id,
+            'name': self.name,
+            'time_local': self.time_local,
+            'weekdays': self.days_list(),
+            'weekdays_label': self.weekdays_label(),
+            'status': self.status,
+            'next_run_at': self.next_run_at.isoformat() if self.next_run_at else None,
+            'last_run_at': self.last_run_at.isoformat() if self.last_run_at else None,
+            'last_campaign_id': self.last_campaign_id,
+            'runs_count': self.runs_count or 0,
+            'estimate': estimate,
+            'target_audience': (self.payload or {}).get('target_audience'),
+            'days_since_last_contact': (self.payload or {}).get('days_since_last_contact'),
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
 
 class RemarketingBlacklist(db.Model):
     """Blacklist de usuários no remarketing"""

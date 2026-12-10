@@ -19,6 +19,13 @@
             </div>
         </div>
         
+        <div class="flex items-center gap-2">
+        <a href="/remarketing/scheduled"
+           class="inline-flex items-center px-4 py-2 rounded-lg text-sm font-semibold"
+           style="background: rgba(139, 92, 246, 0.1); color: #A78BFA; border: 1px solid rgba(139, 92, 246, 0.3);">
+            <i class="fas fa-calendar-check mr-2"></i>
+            Agendados
+        </a>
         <button @click="showCreateModal = true"
                 class="inline-flex items-center px-4 py-2 border border-transparent rounded-lg text-sm font-semibold text-black bg-gradient-to-r from-accent500 to-accent600 hover:shadow-accent-glow transition-all">
             <i class="fas fa-plus mr-2"></i>
@@ -357,7 +364,7 @@
                             <!-- Opção: Imediato ou Agendar -->
                             <div>
                                 <label class="block text-sm font-medium text-textSecondary mb-3">Quando enviar:</label>
-                                <div class="grid grid-cols-2 gap-3">
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                     <label class="flex items-center px-4 py-3.5 bg-bg900 border-2 rounded-xl cursor-pointer transition-all"
                                            :class="newCampaign.send_mode === 'immediate' ? 'border-accent500' : 'border-white border-opacity-10'"
                                            :style="newCampaign.send_mode === 'immediate' ? 'background: var(--border-subtle);' : ''">
@@ -382,6 +389,19 @@
                                                 <span class="text-sm font-semibold text-textPrimary">Agendar</span>
                                             </div>
                                             <p class="text-xs text-textSecondary mt-1">Escolher data e hora específica</p>
+                                        </div>
+                                    </label>
+                                    <label class="flex items-center px-4 py-3.5 bg-bg900 border-2 rounded-xl cursor-pointer transition-all"
+                                           :class="newCampaign.send_mode === 'daily' ? 'border-accent500' : 'border-white border-opacity-10'"
+                                           :style="newCampaign.send_mode === 'daily' ? 'background: var(--border-subtle);' : ''">
+                                        <input type="radio" x-model="newCampaign.send_mode" value="daily"
+                                               class="form-radio h-4 w-4" style="accent-color: var(--brand-gold-500);">
+                                        <div class="ml-3 flex-1">
+                                            <div class="flex items-center">
+                                                <i class="fas fa-sync-alt text-accent500 mr-2"></i>
+                                                <span class="text-sm font-semibold text-textPrimary">Todos os dias</span>
+                                            </div>
+                                            <p class="text-xs text-textSecondary mt-1">Repetir todo dia no mesmo horário</p>
                                         </div>
                                     </label>
                                 </div>
@@ -418,6 +438,55 @@
                                             <strong>Campanha agendada para:</strong>
                                             <span class="ml-2 font-bold text-accent500" x-text="formatScheduledDateTime()"></span>
                                         </span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Campos do modo "Todos os dias" -->
+                            <div x-show="newCampaign.send_mode === 'daily'" x-cloak class="space-y-3">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label class="block text-xs font-semibold text-textSecondary mb-2 flex items-center">
+                                            <i class="fas fa-clock text-accent500 mr-1.5 text-xs"></i>
+                                            Hora (horário de Brasília)
+                                        </label>
+                                        <input type="time" x-model="newCampaign.daily_time"
+                                               class="w-full px-4 py-3 bg-bg900 border border-white border-opacity-10 rounded-lg text-textPrimary focus:outline-none focus:border-accent500 focus:ring-2 focus:ring-accent500 transition-all">
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-semibold text-textSecondary mb-2 flex items-center">
+                                            <i class="fas fa-calendar-week text-accent500 mr-1.5 text-xs"></i>
+                                            Dias da semana
+                                        </label>
+                                        <div class="flex flex-wrap gap-1.5">
+                                            <template x-for="(dia, idx) in ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom']" :key="idx">
+                                                <button type="button"
+                                                        @click="toggleDailyWeekday(idx)"
+                                                        class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all"
+                                                        :class="newCampaign.daily_days.includes(idx) ? 'border-accent500 text-black' : 'border-white border-opacity-10 text-textSecondary'"
+                                                        :style="newCampaign.daily_days.includes(idx) ? 'background: var(--brand-gold-500);' : ''"
+                                                        x-text="dia"></button>
+                                            </template>
+                                        </div>
+                                        <div class="flex gap-2 mt-2">
+                                            <button type="button" @click="newCampaign.daily_days = [0,1,2,3,4,5,6]" class="text-xs text-accent500 hover:underline">Todos</button>
+                                            <button type="button" @click="newCampaign.daily_days = [0,1,2,3,4]" class="text-xs text-accent500 hover:underline">Seg a Sex</button>
+                                            <button type="button" @click="newCampaign.daily_days = [5,6]" class="text-xs text-accent500 hover:underline">Fim de semana</button>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="p-3 bg-bg900 border border-accent500 border-opacity-20 rounded-lg">
+                                    <div class="flex items-start gap-2">
+                                        <i class="fas fa-info-circle text-accent500 mt-0.5"></i>
+                                        <div class="text-sm text-textPrimary leading-relaxed">
+                                            <strong>Envio diário:</strong>
+                                            <span x-text="dailyScheduleLabel()"></span>
+                                            <p class="text-xs text-textSecondary mt-1">
+                                                A série roda até você pausar em <a href="/remarketing/scheduled" target="_blank" class="text-accent500 underline">Remarketing Agendado</a>.
+                                                Cada dia gera uma campanha própria no histórico. Quem recebeu ontem <strong>recebe hoje de novo</strong>.
+                                            </p>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -522,8 +591,10 @@
                                 :class="!newCampaign.message ? 'opacity-50 cursor-not-allowed' : ''"
                                 class="flex-1 px-6 py-3 text-black font-bold rounded-lg transition-colors flex items-center justify-center gap-2"
                                 style="background: linear-gradient(to right, var(--brand-gold-500), var(--brand-gold-700));">
-                            <i class="fas" :class="newCampaign.send_mode === 'scheduled' ? 'fa-calendar-check' : 'fa-paper-plane'"></i>
-                            <span x-text="loading ? (newCampaign.send_mode === 'scheduled' ? 'Agendando...' : 'Enviando...') : (newCampaign.send_mode === 'scheduled' ? 'Agendar Remarketing' : 'Enviar Remarketing')"></span>
+                            <i class="fas" :class="newCampaign.send_mode === 'scheduled' ? 'fa-calendar-check' : (newCampaign.send_mode === 'daily' ? 'fa-sync-alt' : 'fa-paper-plane')"></i>
+                            <span x-text="newCampaign.send_mode === 'daily'
+                                ? (loading ? 'Criando série...' : 'Agendar Todos os Dias')
+                                : (loading ? (newCampaign.send_mode === 'scheduled' ? 'Agendando...' : 'Enviando...') : (newCampaign.send_mode === 'scheduled' ? 'Agendar Remarketing' : 'Enviar Remarketing'))"></span>
                         </button>
                     </div>
                 </form>
@@ -621,9 +692,11 @@ function remarketingApp() {
             days_since_last_contact: 7,  // ✅ Padrão igual Remarketing Geral
             exclude_buyers: false,  // ✅ Padrão igual Remarketing Geral
             cooldown_hours: 24,
-            send_mode: 'immediate',  // ✅ V2.0: 'immediate' ou 'scheduled'
+            send_mode: 'immediate',  // ✅ V2.0: 'immediate', 'scheduled' ou 'daily'
             scheduled_date: '',      // ✅ V2.0: Data no formato YYYY-MM-DD
             scheduled_time: '',       // ✅ V2.0: Hora no formato HH:MM
+            daily_time: '09:00',      // ✅ Serie diaria: hora fixa
+            daily_days: [0,1,2,3,4,5,6],  // ✅ Serie diaria: 0=Seg ... 6=Dom
             audio_enabled: false,  // ✅ V2.0
             audio_url: ''  // ✅ V2.0
         },
@@ -680,8 +753,26 @@ function remarketingApp() {
                 }
             }
             
+            // ✅ Serie diaria: validar hora e dias
+            if (this.newCampaign.send_mode === 'daily') {
+                if (!this.newCampaign.daily_time) {
+                    alert('Informe a hora do envio diário');
+                    return;
+                }
+                if (!this.newCampaign.daily_days || this.newCampaign.daily_days.length === 0) {
+                    alert('Escolha pelo menos um dia da semana');
+                    return;
+                }
+            }
+
             // ✅ V2.0: Salvar modo de envio antes de modificar dados
             const sendMode = this.newCampaign.send_mode;
+
+            // ✅ Serie diaria: caminho proprio (cria agendamento recorrente)
+            if (sendMode === 'daily') {
+                await this.createDailySchedule();
+                return;
+            }
             
             this.loading = true;
             try {
@@ -698,12 +789,16 @@ function remarketingApp() {
                     delete campaignData.send_mode;
                     delete campaignData.scheduled_date;
                     delete campaignData.scheduled_time;
+                    delete campaignData.daily_time;
+                    delete campaignData.daily_days;
                 } else {
                     // Envio imediato: não enviar scheduled_at
                     campaignData.scheduled_at = null;
                     delete campaignData.send_mode;
                     delete campaignData.scheduled_date;
                     delete campaignData.scheduled_time;
+                    delete campaignData.daily_time;
+                    delete campaignData.daily_days;
                 }
                 
                 const response = await fetch(`/remarketing/api/bots/{{ bot.id }}/remarketing/campaigns`, {
@@ -742,6 +837,68 @@ function remarketingApp() {
             }
         },
         
+        toggleDailyWeekday(idx) {
+            const dias = this.newCampaign.daily_days || [];
+            if (dias.includes(idx)) {
+                this.newCampaign.daily_days = dias.filter(d => d !== idx);
+            } else {
+                this.newCampaign.daily_days = [...dias, idx].sort((a, b) => a - b);
+            }
+        },
+
+        dailyScheduleLabel() {
+            const dias = this.newCampaign.daily_days || [];
+            if (dias.length === 7) return ' todos os dias às ' + this.newCampaign.daily_time;
+            if (dias.length === 5 && dias.every(d => d <= 4)) return ' de segunda a sexta às ' + this.newCampaign.daily_time;
+            const nomes = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+            const escolhidos = dias.map(d => nomes[d]).join(', ');
+            return ' ' + (escolhidos || 'nenhum dia') + ' às ' + this.newCampaign.daily_time;
+        },
+
+        async createDailySchedule() {
+            this.loading = true;
+            try {
+                const dados = {
+                    bot_ids: [{{ bot.id }}],
+                    name: this.newCampaign.name || 'Remarketing diário',
+                    message: this.newCampaign.message,
+                    media_url: this.newCampaign.media_url || null,
+                    media_type: this.newCampaign.media_type,
+                    audio_enabled: this.newCampaign.audio_enabled || false,
+                    audio_url: this.newCampaign.audio_url || '',
+                    buttons: this.newCampaign.buttons || [],
+                    target_audience: this.newCampaign.exclude_buyers ? 'non_buyers' : 'all',
+                    days_since_last_contact: parseInt(this.newCampaign.days_since_last_contact) || 0,
+                    exclude_buyers: this.newCampaign.exclude_buyers,
+                    cooldown_hours: this.newCampaign.cooldown_hours || 24,
+                    time_local: this.newCampaign.daily_time,
+                    weekdays: this.newCampaign.daily_days
+                };
+
+                const resposta = await fetch('/remarketing/api/scheduled', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    credentials: 'same-origin',
+                    body: JSON.stringify(dados)
+                });
+                const corpo = await resposta.json().catch(() => ({}));
+
+                if (!resposta.ok) {
+                    alert('Erro ao criar série diária: ' + (corpo.error || resposta.status));
+                    return;
+                }
+
+                this.showCreateModal = false;
+                this.resetForm();
+                alert('🔁 Série diária criada. Veja em Remarketing Agendado.');
+                window.location.href = '/remarketing/scheduled';
+            } catch (erro) {
+                alert('Erro ao criar série diária: ' + erro.message);
+            } finally {
+                this.loading = false;
+            }
+        },
+
         async sendCampaign(campaignId) {
             if (!confirm('Confirma o envio desta campanha?')) return;
             
@@ -795,6 +952,8 @@ function remarketingApp() {
                 send_mode: 'immediate',  // ✅ V2.0
                 scheduled_date: '',      // ✅ V2.0
                 scheduled_time: '',        // ✅ V2.0
+                daily_time: '09:00',     // ✅ Serie diaria
+                daily_days: [0,1,2,3,4,5,6],  // ✅ Serie diaria
                 audio_enabled: false,  // ✅ V2.0
                 audio_url: ''  // ✅ V2.0
             };

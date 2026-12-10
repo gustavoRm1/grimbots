@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+{% block title %}Remarketing Agendado{% endblock %}
+
+{% block extra_head %}
+<style>
+.sched-header {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.01) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 16px;
+    padding: 24px;
+    margin-bottom: 24px;
+}
+.sched-title {
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.sched-subtitle { font-size: 0.875rem; color: #9CA3AF; margin-top: 4px; }
+
+.sched-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+    margin-bottom: 24px;
+}
+.sched-card {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.01) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 18px;
+}
+.sched-card-label {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #9CA3AF;
+    font-weight: 600;
+}
+.sched-card-value { font-size: 1.6rem; font-weight: 700; color: #FFFFFF; margin-top: 6px; }
+.sched-card-hint { font-size: 0.72rem; color: #6B7280; margin-top: 4px; }
+
+.sched-group-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #E5E7EB;
+    margin: 22px 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.sched-group-count {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #9CA3AF;
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    padding: 2px 8px;
+}
+
+.sched-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 16px;
+    margin-bottom: 10px;
+}
+.sched-item.paused { opacity: 0.65; }
+.sched-hour {
+    font-family: monospace;
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: #FFB800;
+    min-width: 72px;
+}
+.sched-main { flex: 1 1 260px; min-width: 0; }
+.sched-name { color: #FFFFFF; font-weight: 600; font-size: 0.95rem; }
+.sched-meta { color: #9CA3AF; font-size: 0.78rem; margin-top: 3px; display: flex; flex-wrap: wrap; gap: 10px; }
+.sched-last { font-size: 0.78rem; color: #D1D5DB; }
+.sched-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.sched-btn {
+    font-size: 0.75rem;
+    font-weight: 600;
+    border-radius: 8px;
+    padding: 7px 11px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #D1D5DB;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.sched-btn:hover { background: rgba(255, 255, 255, 0.09); }
+.sched-btn.gold { color: #FFB800; border-color: rgba(255, 184, 0, 0.35); background: rgba(255, 184, 0, 0.08); }
+.sched-btn.green { color: #10B981; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); }
+.sched-btn.red { color: #EF4444; border-color: rgba(239, 68, 68, 0.3); background: rgba(239, 68, 68, 0.07); }
+.sched-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.empty-state { text-align: center; padding: 48px 20px; color: #6B7280; }
+.empty-state i { font-size: 2.5rem; color: #4B5563; }
+.empty-state h3 { font-size: 1.15rem; font-weight: 600; color: #D1D5DB; margin: 14px 0 6px; }
+.empty-state p { font-size: 0.85rem; max-width: 520px; margin: 0 auto; line-height: 1.6; }
+@media (max-width: 640px) {
+    .sched-hour { min-width: 60px; font-size: 1.15rem; }
+    .sched-actions { width: 100%; }
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+    <!-- Header -->
+    <div class="sched-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+            <h1 class="sched-title">
+                <i class="fas fa-calendar-check" style="color:#FFB800;"></i>
+                Remarketing Agendado
+            </h1>
+            <p class="sched-subtitle">Tudo que vai disparar nos próximos dias — e o que já disparou</p>
+        </div>
+        <div class="flex gap-2">
+            <a href="/remarketing/history" class="sched-btn" style="text-decoration:none; padding:10px 16px;">
+                <i class="fas fa-history"></i> Histórico
+            </a>
+            <a href="/" class="sched-btn" style="text-decoration:none; padding:10px 16px;">
+                <i class="fas fa-arrow-left"></i> Dashboard
+            </a>
+        </div>
+    </div>
+
+    <!-- Cards -->
+    <div class="sched-cards">
+        <div class="sched-card">
+            <div class="sched-card-label">Séries ativas</div>
+            <div class="sched-card-value">{{ series_ativas }}</div>
+            <div class="sched-card-hint">{{ total_series }} no total (inclui pausadas)</div>
+        </div>
+        <div class="sched-card">
+            <div class="sched-card-label">Disparos hoje</div>
+            <div class="sched-card-value">{{ execucoes_hoje }}</div>
+            <div class="sched-card-hint">Restantes nas próximas horas</div>
+        </div>
+        <div class="sched-card">
+            <div class="sched-card-label">Disparos amanhã</div>
+            <div class="sched-card-value">{{ execucoes_amanha }}</div>
+            <div class="sched-card-hint">Séries com horário para amanhã</div>
+        </div>
+        <div class="sched-card">
+            <div class="sched-card-label">Últimos 7 dias</div>
+            <div class="sched-card-value">{{ "{:,}".format(vendas_7d or 0).replace(',', '.') }}</div>
+            <div class="sched-card-hint">
+                vendas · R$ {{ "%.2f"|format(receita_7d or 0) }} · {{ "{:,}".format(envios_7d or 0).replace(',', '.') }} enviados
+            </div>
+        </div>
+    </div>
+
+    {% set blocos = [
+        ('Hoje', grupos.hoje, 'fa-sun'),
+        ('Amanhã', grupos.amanha, 'fa-cloud-sun'),
+        ('Próximos 7 dias', grupos.semana, 'fa-calendar-week'),
+        ('Depois', grupos.depois, 'fa-calendar-alt'),
+        ('Pausadas', grupos.pausadas, 'fa-pause-circle')
+    ] %}
+
+    {% if total_series %}
+        {% for titulo, lista, icone in blocos %}
+            {% if lista %}
+            <div class="sched-group-title">
+                <i class="fas {{ icone }}" style="color:#FFB800;"></i> {{ titulo }}
+                <span class="sched-group-count">{{ lista|length }}</span>
+            </div>
+            {% for item in lista %}
+            <div class="sched-item {% if item.serie.status != 'active' %}paused{% endif %}" id="serie-{{ item.serie.id }}">
+                <div class="sched-hour">{{ item.serie.time_local }}</div>
+
+                <div class="sched-main">
+                    <div class="sched-name">{{ item.serie.name }}</div>
+                    <div class="sched-meta">
+                        <span><i class="fas fa-robot"></i> {{ item.bot.name if item.bot else 'Bot removido' }}</span>
+                        <span><i class="fas fa-repeat"></i> {{ item.serie.weekdays_label() }}</span>
+                        <span><i class="fas fa-users"></i>
+                            {% if item.estimativa is not none %}~{{ "{:,}".format(item.estimativa).replace(',', '.') }} leads{% else %}estimativa indisponível{% endif %}
+                        </span>
+                        <span><i class="fas fa-clock"></i>
+                            {% if item.serie.status == 'active' and item.serie.next_run_at %}
+                                próximo: {{ item.serie.next_run_at.strftime('%d/%m às %H:%M') }}
+                            {% elif item.serie.status == 'paused' %}
+                                pausada
+                            {% else %}
+                                —
+                            {% endif %}
+                        </span>
+                        <span><i class="fas fa-redo"></i> {{ item.serie.runs_count or 0 }} disparo(s)</span>
+                    </div>
+                    <div class="sched-last">
+                        {% if item.ultima %}
+                            Última execução: {{ item.ultima.created_at.strftime('%d/%m %H:%M') if item.ultima.created_at else '—' }}
+                            · {{ item.ultima.total_sent or 0 }} enviados
+                            · {{ item.ultima.total_sales or 0 }} vendas
+                            · R$ {{ "%.2f"|format(item.ultima.revenue_generated or 0) }}
+                            · <span style="color:{% if item.ultima.status == 'completed' %}#10B981{% else %}#9CA3AF{% endif %};">{{ item.ultima.status }}</span>
+                        {% else %}
+                            Ainda não executou.
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="sched-actions">
+                    {% if item.serie.status == 'active' %}
+                        <button class="sched-btn gold" onclick="schedAction({{ item.serie.id }}, 'run-now', 'Disparar agora a série &quot;{{ item.serie.name }}&quot;? Não altera o horário programado.')">
+                            <i class="fas fa-paper-plane"></i> Enviar agora
+                        </button>
+                        <button class="sched-btn" onclick="schedAction({{ item.serie.id }}, 'pause', 'Pausar a série &quot;{{ item.serie.name }}&quot;?')">
+                            <i class="fas fa-pause"></i> Pausar
+                        </button>
+                    {% else %}
+                        <button class="sched-btn green" onclick="schedAction({{ item.serie.id }}, 'resume', 'Retomar a série &quot;{{ item.serie.name }}&quot;?')">
+                            <i class="fas fa-play"></i> Retomar
+                        </button>
+                    {% endif %}
+                    <button class="sched-btn red" onclick="schedAction({{ item.serie.id }}, '', 'Arquivar a série &quot;{{ item.serie.name }}&quot;? Ela para de disparar, o histórico é mantido.')">
+                        <i class="fas fa-archive"></i> Arquivar
+                    </button>
+                </div>
+            </div>
+            {% endfor %}
+            {% endif %}
+        {% endfor %}
+    {% else %}
+        <div class="empty-state">
+            <i class="fas fa-calendar-check"></i>
+            <h3>Nenhuma série recorrente ainda</h3>
+            <p>
+                Para enviar o mesmo remarketing todos os dias no mesmo horário, abra o modal de
+                <strong>Remarketing Geral</strong> no Dashboard (ou o Remarketing de um bot) e escolha
+                <strong>“Todos os dias”</strong>. A série aparece aqui assim que for criada.
+            </p>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+async function schedAction(id, acao, confirmacao) {
+    if (confirmacao && !confirm(confirmacao)) return;
+
+    const url = acao
+        ? `/remarketing/api/scheduled/${id}/${acao}`
+        : `/remarketing/api/scheduled/${id}`;
+    const metodo = acao ? 'POST' : 'DELETE';
+
+    try {
+        const resposta = await fetch(url, {
+            method: metodo,
+            headers: {'Content-Type': 'application/json'},
+            credentials: 'same-origin'
+        });
+        const dados = await resposta.json().catch(() => ({}));
+
+        if (!resposta.ok) {
+            alert('Erro: ' + (dados.error || resposta.status));
+            return;
+        }
+        location.reload();
+    } catch (erro) {
+        alert('Erro ao executar ação: ' + erro.message);
+    }
+}
+</script>
+{% endblock %}

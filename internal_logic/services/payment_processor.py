@@ -1551,6 +1551,23 @@ def check_scheduled_remarketing_campaigns():
 
             now = get_brazil_time()
 
+            # ------------------------------------------------------------------
+            # 1) SERIES RECORRENTES ("todos os dias")
+            #    Cada execucao cria uma campanha nova e avanca next_run_at.
+            #    Isolado em try/except para nunca impedir o disparo das
+            #    campanhas agendadas avulsas (abaixo).
+            # ------------------------------------------------------------------
+            try:
+                from internal_logic.services.remarketing_scheduler import (
+                    run_due_remarketing_schedules,
+                )
+                run_due_remarketing_schedules()
+            except Exception as series_error:
+                logger.error(
+                    f"❌ Erro ao processar series de remarketing: {series_error}",
+                    exc_info=True,
+                )
+
             due_campaigns = (
                 RemarketingCampaign.query
                 .filter(
