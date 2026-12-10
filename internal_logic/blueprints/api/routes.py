@@ -330,6 +330,8 @@ def bot_stats_api(bot_id):
                     'total_clicks': campaign.total_clicks,
                     'total_sales': campaign.total_sales,
                     'revenue_generated': float(campaign.revenue_generated) if campaign.revenue_generated else 0.0,
+                    'conversion_rate': campaign.conversion_rate,
+                    'click_conversion_rate': campaign.click_conversion_rate,
                     'media_url': campaign.media_url,
                     'media_type': campaign.media_type,
                     'audio_url': campaign.audio_url,

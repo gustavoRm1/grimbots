@@ -2999,6 +2999,8 @@ def api_get_remarketing_campaigns(bot_id):
                     'total_clicks': campaign.total_clicks,
                     'total_sales': campaign.total_sales,
                     'revenue_generated': float(campaign.revenue_generated or 0),
+                    'conversion_rate': campaign.conversion_rate,
+                    'click_conversion_rate': campaign.click_conversion_rate,
                     'created_at': campaign.created_at.isoformat() if campaign.created_at else None,
                     'scheduled_at': campaign.scheduled_at.isoformat() if campaign.scheduled_at else None,
                     'started_at': campaign.started_at.isoformat() if campaign.started_at else None,

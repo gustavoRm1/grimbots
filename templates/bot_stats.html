@@ -810,6 +810,7 @@ if (typeof window.botStatsApp === 'undefined') {
                             <th>Vendas</th>
                             <th>Receita</th>
                             <th>Conversão</th>
+                            <th>Fechamento</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -826,13 +827,20 @@ if (typeof window.botStatsApp === 'undefined') {
                                 <td class="text-gray-300" x-text="campaign.total_clicks"></td>
                                 <td class="text-green-400 font-bold" x-text="campaign.total_sales"></td>
                                 <td class="font-bold text-yellow-400" x-text="'R$ ' + campaign.revenue_generated.toFixed(2)"></td>
-                                <td class="text-gray-300" x-text="campaign.conversion_rate + '%'"></td>
+                                <td class="text-gray-300" x-text="fmtPct(campaign.conversion_rate)"></td>
+                                <td class="text-gray-300" x-text="fmtPct(campaign.click_conversion_rate)"></td>
                             </tr>
                         </template>
                     </tbody>
                 </table>
             </div>
             
+            <p class="text-xs text-gray-500 mt-3">
+                <i class="fas fa-circle-info mr-1"></i>
+                Conversão = vendas ÷ enviados · Fechamento = vendas ÷ PIX gerados (clique no botão da campanha).
+                "—" significa que o contador de envio ficou zerado, então a taxa não pode ser calculada.
+            </p>
+
             <!-- ✅ Paginação de Campanhas -->
             <div x-show="stats.remarketing.campaigns && stats.remarketing.campaigns.length > 0 && Math.ceil(stats.remarketing.campaigns.length / campaignsPerPage) > 1" 
                  class="flex items-center justify-center gap-2 mt-4 sm:mt-6">
@@ -1038,15 +1046,19 @@ if (typeof window.botStatsApp === 'undefined') {
                     </div>
                 </div>
                 
-                <!-- Taxa de Conversão -->
+                <!-- Taxas de Conversão -->
                 <div class="mt-4 bg-gray-800 rounded-lg p-4">
                     <div class="flex items-center justify-between mb-2">
-                        <span class="text-sm font-medium text-gray-200">Taxa de Conversão</span>
-                        <span class="text-lg font-bold text-yellow-400" x-text="(selectedCampaign?.conversion_rate || 0) + '%'"></span>
+                        <span class="text-sm font-medium text-gray-200">Conversão por envio</span>
+                        <span class="text-lg font-bold text-yellow-400" x-text="fmtPct(selectedCampaign?.conversion_rate)"></span>
+                    </div>
+                    <div class="flex items-center justify-between mb-2 mt-3">
+                        <span class="text-sm font-medium text-gray-200">Fechamento por PIX gerado</span>
+                        <span class="text-lg font-bold text-green-400" x-text="fmtPct(selectedCampaign?.click_conversion_rate)"></span>
                     </div>
                     <div class="w-full bg-gray-700 rounded-full h-2">
-                        <div class="bg-yellow-500 h-2 rounded-full transition-all" 
-                             :style="`width: ${Math.min(selectedCampaign?.conversion_rate || 0, 100)}%`"></div>
+                        <div class="bg-green-500 h-2 rounded-full transition-all"
+                             :style="`width: ${Math.min(selectedCampaign?.click_conversion_rate || 0, 100)}%`"></div>
                     </div>
                 </div>
                 
@@ -2378,6 +2390,13 @@ window.botStatsApp = function botStatsApp() {
             }
         },
         
+        // ✅ Formata taxa de conversão (null = denominador zerado -> travessão)
+        fmtPct(value) {
+            const n = Number(value);
+            if (value === null || value === undefined || !isFinite(n)) return '—';
+            return n.toFixed(2).replace('.', ',') + '%';
+        },
+
         // ✅ Computed Properties - Paginação de Campanhas
         get paginatedCampaigns() {
             if (!this.stats.remarketing.campaigns || this.stats.remarketing.campaigns.length === 0) return [];

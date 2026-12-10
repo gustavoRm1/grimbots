@@ -1675,12 +1675,41 @@ class RemarketingCampaign(db.Model):
             'total_clicks': self.total_clicks,
             'total_sales': self.total_sales,
             'revenue_generated': float(self.revenue_generated) if self.revenue_generated else 0.0,
+            'conversion_rate': self.conversion_rate,
+            'click_conversion_rate': self.click_conversion_rate,
             'scheduled_at': self.scheduled_at.isoformat() if self.scheduled_at else None,
             'started_at': self.started_at.isoformat() if self.started_at else None,
             'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'created_at': self.created_at.isoformat() if self.created_at else None
         }
-    
+
+    @property
+    def conversion_rate(self):
+        """
+        Conversao por envio, em % (vendas pagas / mensagens enviadas).
+
+        Retorna None quando total_sent == 0: nesse caso o dado e desconhecido
+        (o contador foi zerado por operacao em massa, por exemplo) e exibir
+        0% seria mentira.
+        """
+        enviados = self.total_sent or 0
+        if enviados <= 0:
+            return None
+        return round((self.total_sales or 0) / enviados * 100, 2)
+
+    @property
+    def click_conversion_rate(self):
+        """
+        Fechamento por PIX gerado, em % (vendas pagas / cliques no botao).
+
+        total_clicks conta cliques no botao da campanha que geraram PIX, nao
+        clique em link. Retorna None quando nao houve clique.
+        """
+        cliques = self.total_clicks or 0
+        if cliques <= 0:
+            return None
+        return round((self.total_sales or 0) / cliques * 100, 2)
+
     def get_buttons(self):
         """
         Parse buttons de forma resiliente para worker de remarketing.
