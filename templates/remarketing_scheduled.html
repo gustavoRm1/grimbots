@@ -101,6 +101,58 @@
 .sched-btn.red { color: #EF4444; border-color: rgba(239, 68, 68, 0.3); background: rgba(239, 68, 68, 0.07); }
 .sched-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
+.sched-link {
+    font-size: 0.72rem; font-weight: 600; color: #FFB800; background: none; border: none;
+    cursor: pointer; padding: 0; text-decoration: underline;
+}
+.sched-modal-bg {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); display: none;
+    align-items: flex-start; justify-content: center; padding: 24px 16px;
+    z-index: 80; overflow-y: auto;
+}
+.sched-modal-bg.open { display: flex; }
+.sched-modal {
+    width: 100%; max-width: 660px; background: #111318;
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px;
+    padding: 22px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+}
+.sched-modal-head h2 { color: #FFFFFF; font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.sched-modal-head p { color: #9CA3AF; font-size: 0.78rem; margin-top: 3px; }
+.sched-field { margin-top: 14px; }
+.sched-field > label {
+    display: block; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em;
+    color: #9CA3AF; font-weight: 600; margin-bottom: 6px;
+}
+.sched-input, .sched-select, .sched-textarea {
+    width: 100%; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px; padding: 9px 11px; color: #F3F4F6; font-size: 0.85rem; font-family: inherit;
+}
+.sched-input:focus, .sched-select:focus, .sched-textarea:focus { outline: none; border-color: rgba(255, 184, 0, 0.65); }
+.sched-select option { background: #111318; color: #F3F4F6; }
+.sched-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sched-chip {
+    font-size: 0.72rem; font-weight: 600; padding: 6px 10px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.04);
+    color: #D1D5DB; cursor: pointer;
+}
+.sched-chip.on { background: #FFB800; border-color: #FFB800; color: #111; }
+.sched-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.sched-check { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: #D1D5DB; }
+.sched-hint { font-size: 0.78rem; color: #9CA3AF; }
+.sched-bots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-height: 240px; overflow-y: auto; }
+.sched-bot-opt {
+    display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: #D1D5DB;
+    background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px; padding: 8px 10px; cursor: pointer;
+}
+.sched-botao-linha { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.sched-nota {
+    margin-top: 14px; display: flex; gap: 8px; align-items: flex-start; font-size: 0.78rem; color: #D1D5DB;
+    background: rgba(255, 184, 0, 0.06); border: 1px solid rgba(255, 184, 0, 0.2);
+    border-radius: 10px; padding: 10px 12px;
+}
+.sched-modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
 .empty-state { text-align: center; padding: 48px 20px; color: #6B7280; }
 .empty-state i { font-size: 2.5rem; color: #4B5563; }
 .empty-state h3 { font-size: 1.15rem; font-weight: 600; color: #D1D5DB; margin: 14px 0 6px; }
@@ -108,6 +160,9 @@
 @media (max-width: 640px) {
     .sched-hour { min-width: 60px; font-size: 1.15rem; }
     .sched-actions { width: 100%; }
+    .sched-row { grid-template-columns: 1fr; }
+    .sched-bots { grid-template-columns: 1fr; }
+    .sched-botao-linha { grid-template-columns: 1fr auto; }
 }
 </style>
 {% endblock %}
@@ -212,6 +267,12 @@
                 </div>
 
                 <div class="sched-actions">
+                    <button class="sched-btn" onclick="abrirEdicao({{ item.serie.id }})">
+                        <i class="fas fa-pen"></i> Editar
+                    </button>
+                    <button class="sched-btn" onclick="abrirDuplicar({{ item.serie.id }})">
+                        <i class="fas fa-copy"></i> Duplicar
+                    </button>
                     {% if item.serie.status == 'active' %}
                         <button class="sched-btn gold" onclick="schedAction({{ item.serie.id }}, 'run-now', 'Disparar agora a série &quot;{{ item.serie.name }}&quot;? Não altera o horário programado.')">
                             <i class="fas fa-paper-plane"></i> Enviar agora
@@ -243,11 +304,396 @@
             </p>
         </div>
     {% endif %}
+
+    <!-- Modal: editar serie -->
+    <div class="sched-modal-bg" id="modal-editar">
+        <div class="sched-modal">
+            <div class="sched-modal-head">
+                <h2><i class="fas fa-pen" style="color:#FFB800;"></i> Editar serie</h2>
+                <p id="ed-sub">—</p>
+            </div>
+
+            <div class="sched-field">
+                <label>Nome da serie</label>
+                <input type="text" id="ed-nome" class="sched-input" maxlength="200" placeholder="Ex.: Oferta diaria">
+            </div>
+
+            <div class="sched-row">
+                <div class="sched-field">
+                    <label>Hora (horario de Brasilia)</label>
+                    <input type="time" id="ed-hora" class="sched-input" style="width:auto;">
+                </div>
+                <div class="sched-field">
+                    <label>Dias da semana</label>
+                    <div class="sched-chips" id="ed-dias"></div>
+                    <div class="sched-chips" style="margin-top:8px;">
+                        <button type="button" class="sched-link" onclick="definirDias([0,1,2,3,4,5,6])">Todos</button>
+                        <button type="button" class="sched-link" onclick="definirDias([0,1,2,3,4])">Seg a Sex</button>
+                        <button type="button" class="sched-link" onclick="definirDias([5,6])">Fim de semana</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sched-field">
+                <label>Mensagem</label>
+                <textarea id="ed-mensagem" class="sched-textarea" rows="4" placeholder="Texto enviado no Telegram. Use {nome} para o primeiro nome."></textarea>
+            </div>
+
+            <div class="sched-row">
+                <div class="sched-field">
+                    <label>URL da midia (opcional)</label>
+                    <input type="text" id="ed-midia" class="sched-input" placeholder="https://...">
+                </div>
+                <div class="sched-field">
+                    <label>Tipo da midia</label>
+                    <select id="ed-midia-tipo" class="sched-select">
+                        <option value="video">Video</option>
+                        <option value="photo">Foto</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="sched-field">
+                <label>Audio (opcional)</label>
+                <div class="sched-check">
+                    <input type="checkbox" id="ed-audio-on">
+                    <span>Enviar audio junto da mensagem</span>
+                </div>
+                <input type="text" id="ed-audio-url" class="sched-input" style="margin-top:8px;" placeholder="URL do audio (.mp3 / .ogg)">
+            </div>
+
+            <div class="sched-field">
+                <label>Botoes</label>
+                <div id="ed-botoes"></div>
+                <button type="button" class="sched-link" style="margin-top:6px;" onclick="adicionarBotao()">+ Adicionar botao com link</button>
+            </div>
+
+            <div class="sched-row">
+                <div class="sched-field">
+                    <label>Publico-alvo</label>
+                    <select id="ed-publico" class="sched-select">
+                        <option value="all">Todos os leads</option>
+                        <option value="non_buyers">Quem nunca comprou</option>
+                        <option value="buyers">Compradores</option>
+                        <option value="downsell_buyers">Compradores de downsell</option>
+                        <option value="order_bump_buyers">Compradores de order bump</option>
+                        <option value="upsell_buyers">Compradores de upsell</option>
+                        <option value="remarketing_buyers">Compradores de remarketing</option>
+                        <option value="abandoned_cart">Carrinho abandonado</option>
+                        <option value="inactive">Inativos (7 dias)</option>
+                    </select>
+                </div>
+                <div class="sched-field">
+                    <label>Sem contato ha (dias) — 0 = sem filtro</label>
+                    <input type="number" min="0" id="ed-dias-contato" class="sched-input">
+                </div>
+            </div>
+
+            <div class="sched-row">
+                <div class="sched-field">
+                    <label>Compradores</label>
+                    <div class="sched-check">
+                        <input type="checkbox" id="ed-sem-compradores">
+                        <span>Nao enviar para quem ja comprou</span>
+                    </div>
+                </div>
+                <div class="sched-field">
+                    <label>Cooldown entre envios (horas)</label>
+                    <input type="number" min="0" id="ed-cooldown" class="sched-input">
+                </div>
+            </div>
+
+            <div class="sched-nota">
+                <i class="fas fa-info-circle" style="color:#FFB800;"></i>
+                <span>As mudancas valem so para os proximos disparos — as campanhas ja enviadas nao mudam.</span>
+            </div>
+
+            <div class="sched-modal-foot">
+                <button type="button" class="sched-btn" onclick="fecharModal('modal-editar')">Cancelar</button>
+                <button type="button" class="sched-btn gold" id="ed-salvar" onclick="salvarEdicao()">
+                    <i class="fas fa-check"></i> Salvar alteracoes
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: duplicar serie -->
+    <div class="sched-modal-bg" id="modal-duplicar">
+        <div class="sched-modal">
+            <div class="sched-modal-head">
+                <h2><i class="fas fa-copy" style="color:#A78BFA;"></i> Duplicar serie</h2>
+                <p id="dup-sub">—</p>
+            </div>
+            <p class="sched-hint" style="margin-top:12px;">
+                A copia leva hora, dias, mensagem, midia, audio, botoes e publico.
+                Depois voce pode editar cada uma.
+            </p>
+            <div class="sched-field">
+                <label>Bots que vao receber a serie</label>
+                <div class="sched-bots" id="dup-bots"></div>
+            </div>
+            <div class="sched-modal-foot">
+                <button type="button" class="sched-btn" onclick="fecharModal('modal-duplicar')">Cancelar</button>
+                <button type="button" class="sched-btn" id="dup-salvar" onclick="salvarDuplicar()"
+                        style="color:#A78BFA; border-color:rgba(167,139,250,0.35); background:rgba(167,139,250,0.1);">
+                    <i class="fas fa-copy"></i> Duplicar
+                </button>
+            </div>
+        </div>
+    </div>
 </div>
 {% endblock %}
 
 {% block extra_scripts %}
 <script>
+var SERIES = {{ series_json|tojson }};
+var BOTS = {{ bots_json|tojson }};
+var NOMES_DIA = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab', 'Dom'];
+var edSerie = null;
+var edDias = [];
+var edBotoes = [];
+var dupSerie = null;
+
+function escapar(txt) {
+    return String(txt === null || txt === undefined ? '' : txt)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function valor(id) { var el = document.getElementById(id); return el ? el.value : ''; }
+function marcado(id) { var el = document.getElementById(id); return !!(el && el.checked); }
+function fecharModal(id) { document.getElementById(id).classList.remove('open'); }
+
+function renderDias() {
+    document.getElementById('ed-dias').innerHTML = NOMES_DIA.map(function (nome, idx) {
+        return `<button type="button" class="sched-chip ${edDias.indexOf(idx) >= 0 ? 'on' : ''}"
+                        onclick="toggleDia(${idx})">${nome}</button>`;
+    }).join('');
+}
+function toggleDia(idx) {
+    edDias = edDias.indexOf(idx) >= 0
+        ? edDias.filter(function (d) { return d !== idx; })
+        : edDias.concat([idx]).sort(function (a, b) { return a - b; });
+    renderDias();
+}
+function definirDias(dias) { edDias = dias.slice(); renderDias(); }
+
+function renderBotoes() {
+    var alvo = document.getElementById('ed-botoes');
+    if (!edBotoes.length) {
+        alvo.innerHTML = '<div class="sched-hint">Nenhum botao nesta serie.</div>';
+        return;
+    }
+    alvo.innerHTML = edBotoes.map(function (b, i) {
+        if (b.produto) {
+            return `<div class="sched-botao-linha">
+                <div class="sched-hint" style="grid-column:1 / span 2;">
+                    <i class="fas fa-shopping-cart"></i> ${escapar(b.text || 'Produto')}${b.descricao ? ' — ' + escapar(b.descricao) : ''} (botao de produto, mantido)
+                </div>
+                <button type="button" class="sched-btn red" onclick="removerBotao(${i})"><i class="fas fa-trash"></i></button>
+            </div>`;
+        }
+        return `<div class="sched-botao-linha">
+            <input type="text" class="sched-input" placeholder="Texto do botao" value="${escapar(b.text)}"
+                   oninput="editarBotao(${i}, 'text', this.value)">
+            <input type="text" class="sched-input" placeholder="https://..." value="${escapar(b.url)}"
+                   oninput="editarBotao(${i}, 'url', this.value)">
+            <button type="button" class="sched-btn red" onclick="removerBotao(${i})"><i class="fas fa-trash"></i></button>
+        </div>`;
+    }).join('');
+}
+function editarBotao(idx, campo, valorNovo) {
+    if (!edBotoes[idx]) return;
+    edBotoes[idx][campo] = valorNovo;
+}
+function removerBotao(idx) { edBotoes.splice(idx, 1); renderBotoes(); }
+function adicionarBotao() {
+    if (edBotoes.length >= 8) { alert('Maximo de 8 botoes.'); return; }
+    edBotoes.push({ text: '', url: '' });
+    renderBotoes();
+}
+
+function abrirEdicao(id) {
+    var serie = SERIES.filter(function (s) { return s.id === id; })[0];
+    if (!serie) { alert('Serie nao encontrada. Recarregue a pagina.'); return; }
+    edSerie = serie;
+    var p = serie.payload || {};
+
+    document.getElementById('ed-sub').textContent =
+        (serie.bot_name || 'Bot removido') + ' · ' + (serie.weekdays_label || '');
+    document.getElementById('ed-nome').value = serie.name || '';
+    document.getElementById('ed-hora').value = serie.time_local || '09:00';
+    edDias = (serie.weekdays || [0, 1, 2, 3, 4, 5, 6]).slice().sort(function (a, b) { return a - b; });
+    renderDias();
+
+    document.getElementById('ed-mensagem').value = p.message || '';
+    document.getElementById('ed-midia').value = p.media_url || '';
+    document.getElementById('ed-midia-tipo').value = (p.media_type === 'photo') ? 'photo' : 'video';
+    document.getElementById('ed-audio-on').checked = !!p.audio_enabled;
+    document.getElementById('ed-audio-url').value = p.audio_url || '';
+    document.getElementById('ed-dias-contato').value = p.days_since_last_contact || 0;
+    document.getElementById('ed-sem-compradores').checked = !!p.exclude_buyers;
+    document.getElementById('ed-cooldown').value =
+        (p.cooldown_hours === undefined || p.cooldown_hours === null) ? 24 : p.cooldown_hours;
+
+    // publico: se veio um valor antigo fora da lista, cria a opcao para nao trocar sozinho
+    var selectPublico = document.getElementById('ed-publico');
+    var segmento = p.target_audience || 'all';
+    var existe = Array.prototype.some.call(selectPublico.options, function (o) { return o.value === segmento; });
+    if (!existe) {
+        var nova = document.createElement('option');
+        nova.value = segmento;
+        nova.textContent = 'Valor atual: ' + segmento;
+        selectPublico.appendChild(nova);
+    }
+    selectPublico.value = segmento;
+
+    var botoes = Array.isArray(p.buttons) ? p.buttons : [];
+    edBotoes = botoes.map(function (b) {
+        var ehProduto = !!(b && b.price && b.description);
+        return {
+            text: (b && b.text) || '',
+            url: (b && b.url) || '',
+            produto: ehProduto,
+            descricao: (b && b.description) || '',
+            original: b
+        };
+    });
+    renderBotoes();
+
+    document.getElementById('modal-editar').classList.add('open');
+}
+
+async function salvarEdicao() {
+    if (!edSerie) return;
+
+    var hora = valor('ed-hora');
+    var mensagem = valor('ed-mensagem').trim();
+    if (!hora) { alert('Informe a hora do envio.'); return; }
+    if (!edDias.length) { alert('Escolha pelo menos um dia da semana.'); return; }
+    if (!mensagem) { alert('Digite a mensagem do remarketing.'); return; }
+
+    var botoes = edBotoes.map(function (b) {
+        if (b.produto) return b.original;
+        return { text: (b.text || '').trim(), url: (b.url || '').trim() };
+    }).filter(function (b) {
+        return (b.price && b.description) || (b.text && b.url);
+    });
+
+    var corpo = {
+        name: valor('ed-nome').trim() || edSerie.name,
+        time_local: hora,
+        weekdays: edDias,
+        message: mensagem,
+        media_url: valor('ed-midia').trim() || null,
+        media_type: valor('ed-midia-tipo'),
+        audio_enabled: marcado('ed-audio-on'),
+        audio_url: valor('ed-audio-url').trim(),
+        buttons: botoes,
+        target_audience: valor('ed-publico'),
+        days_since_last_contact: parseInt(valor('ed-dias-contato'), 10) || 0,
+        exclude_buyers: marcado('ed-sem-compradores'),
+        cooldown_hours: parseInt(valor('ed-cooldown'), 10) || 24
+    };
+
+    var diasAntigos = (edSerie.weekdays || []).slice().sort(function (a, b) { return a - b; });
+    var mudouHorario = (hora !== edSerie.time_local) || (JSON.stringify(edDias) !== JSON.stringify(diasAntigos));
+
+    var botao = document.getElementById('ed-salvar');
+    botao.disabled = true;
+    try {
+        var resposta = await fetch('/remarketing/api/scheduled/' + edSerie.id, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(corpo)
+        });
+        var dados = await resposta.json().catch(function () { return {}; });
+        if (!resposta.ok) {
+            alert('Erro ao salvar: ' + (dados.error || resposta.status));
+            return;
+        }
+        var aviso = 'Serie atualizada.';
+        if (mudouHorario && dados.schedule && dados.schedule.next_run_at) {
+            var proximo = new Date(dados.schedule.next_run_at);
+            aviso += ' Proximo disparo: ' + proximo.toLocaleString('pt-BR') + ' (horario de Brasilia).';
+        }
+        alert(aviso);
+        location.reload();
+    } catch (erro) {
+        alert('Erro ao salvar: ' + erro.message);
+    } finally {
+        botao.disabled = false;
+    }
+}
+
+function abrirDuplicar(id) {
+    var serie = SERIES.filter(function (s) { return s.id === id; })[0];
+    if (!serie) { alert('Serie nao encontrada. Recarregue a pagina.'); return; }
+    dupSerie = serie;
+
+    document.getElementById('dup-sub').textContent =
+        (serie.name || 'Serie') + ' · ' + (serie.time_local || '') + ' · ' + (serie.weekdays_label || '');
+
+    document.getElementById('dup-bots').innerHTML = BOTS.map(function (b) {
+        return `<label class="sched-bot-opt">
+            <input type="checkbox" class="dup-bot" value="${b.id}">
+            <span>${escapar(b.name)}${b.is_active ? '' : ' <em style="color:#6B7280;">(inativo)</em>'}</span>
+        </label>`;
+    }).join('') || '<div class="sched-hint">Nenhum bot encontrado.</div>';
+
+    document.getElementById('modal-duplicar').classList.add('open');
+}
+
+async function salvarDuplicar() {
+    if (!dupSerie) return;
+    var escolhidos = Array.prototype.map.call(
+        document.querySelectorAll('.dup-bot:checked'),
+        function (el) { return parseInt(el.value, 10); }
+    );
+    if (!escolhidos.length) { alert('Escolha pelo menos um bot.'); return; }
+
+    if (escolhidos.indexOf(dupSerie.bot_id) >= 0 &&
+        !confirm('Um dos bots escolhidos e o mesmo da serie original. Isso cria DOIS envios no mesmo horario para o mesmo publico. Continuar?')) {
+        return;
+    }
+
+    var botao = document.getElementById('dup-salvar');
+    botao.disabled = true;
+    try {
+        var resposta = await fetch('/remarketing/api/scheduled/' + dupSerie.id + '/duplicate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ bot_ids: escolhidos })
+        });
+        var dados = await resposta.json().catch(function () { return {}; });
+        if (!resposta.ok) {
+            alert('Erro ao duplicar: ' + (dados.error || resposta.status));
+            return;
+        }
+        var total = (dados.schedules || []).length;
+        alert(total + ' serie(s) criada(s). Elas aparecem listadas abaixo.');
+        location.reload();
+    } catch (erro) {
+        alert('Erro ao duplicar: ' + erro.message);
+    } finally {
+        botao.disabled = false;
+    }
+}
+
+document.querySelectorAll('.sched-modal-bg').forEach(function (fundo) {
+    fundo.addEventListener('click', function (evento) {
+        if (evento.target === fundo) fundo.classList.remove('open');
+    });
+});
+document.addEventListener('keydown', function (evento) {
+    if (evento.key === 'Escape') {
+        document.querySelectorAll('.sched-modal-bg.open').forEach(function (fundo) {
+            fundo.classList.remove('open');
+        });
+    }
+});
+
 async function schedAction(id, acao, confirmacao) {
     if (confirmacao && !confirm(confirmacao)) return;
 

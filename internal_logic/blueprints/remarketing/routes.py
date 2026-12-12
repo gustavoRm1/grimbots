@@ -715,6 +715,7 @@ def remarketing_scheduled_page():
 
     stats = _stats_ultima_campanha(series)
 
+    itens = []
     grupos = {'hoje': [], 'amanha': [], 'semana': [], 'depois': [], 'pausadas': []}
     execucoes_hoje = 0
     execucoes_amanha = 0
@@ -727,6 +728,7 @@ def remarketing_scheduled_page():
             'estimativa': estimate_audience(serie.bot_id, serie.payload),
             'ultima': stats.get(serie.last_campaign_id),
         }
+        itens.append(item)
         if serie.status == 'active':
             ativas += 1
 
@@ -756,8 +758,26 @@ def remarketing_scheduled_page():
     receita_7d = sum((c.revenue_generated or 0) for c in recentes)
     envios_7d = sum((c.total_sent or 0) for c in recentes)
 
+    # JSON para o modal de edicao (payload incluso, sem request extra)
+    series_json = [
+        _serie_para_json(
+            item['serie'],
+            bot=item['bot'],
+            estimativa=item['estimativa'],
+            ultima=item['ultima'],
+            com_proximas=True,
+        )
+        for item in itens
+    ]
+    bots_json = [
+        {'id': b.id, 'name': b.name or ('Bot %s' % b.id), 'is_active': bool(b.is_active)}
+        for b in sorted(bots.values(), key=lambda x: (not x.is_active, (x.name or '').lower()))
+    ]
+
     return render_template(
         'remarketing_scheduled.html',
+        series_json=series_json,
+        bots_json=bots_json,
         grupos=grupos,
         total_series=len(series),
         series_ativas=ativas,
@@ -947,6 +967,72 @@ def api_update_scheduled(schedule_id):
     except Exception as e:
         db.session.rollback()
         logger.error(f"Erro ao editar serie {schedule_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@remarketing_bp.route('/api/scheduled/<int:schedule_id>/duplicate', methods=['POST'])
+@login_required
+@csrf.exempt
+def api_duplicate_scheduled(schedule_id):
+    """Duplica a serie para outros bots (mesma hora, dias, conteudo e publico)."""
+    from internal_logic.services.remarketing_scheduler import normalize_payload
+
+    try:
+        serie = RemarketingSchedule.query.filter_by(
+            id=schedule_id, user_id=current_user.id
+        ).first()
+        if not serie:
+            return jsonify({'error': 'Serie nao encontrada'}), 404
+
+        data = request.get_json() or {}
+        bot_ids = data.get('bot_ids') or []
+        if not bot_ids and data.get('bot_id'):
+            bot_ids = [data.get('bot_id')]
+        bot_ids = [int(b) for b in bot_ids if str(b).isdigit() or isinstance(b, int)]
+        if not bot_ids:
+            return jsonify({'error': 'Escolha pelo menos um bot'}), 400
+
+        bots = Bot.query.filter(Bot.id.in_(bot_ids), Bot.user_id == current_user.id).all()
+        if len(bots) != len(set(bot_ids)):
+            return jsonify({'error': 'Bot nao encontrado ou sem permissao'}), 404
+
+        nome = (data.get('name') or ('%s (copia)' % (serie.name or 'Remarketing')))[:200]
+        payload = normalize_payload(serie.payload)
+        group_id = str(uuid.uuid4())
+        now = get_brazil_time()
+
+        criadas = []
+        for bot in bots:
+            nova = RemarketingSchedule(
+                user_id=current_user.id,
+                bot_id=bot.id,
+                group_id=group_id,
+                name=nome,
+                payload=dict(payload),
+                time_local=serie.time_local,
+                weekdays=serie.days_list(),
+                status='active',
+            )
+            nova.next_run_at = nova.next_run_from(now)
+            db.session.add(nova)
+            criadas.append(nova)
+
+        db.session.commit()
+
+        logger.info(
+            "Serie %s duplicada para os bots %s -> series %s",
+            serie.id, [b.id for b in bots], [c.id for c in criadas],
+        )
+
+        return jsonify({
+            'success': True,
+            'group_id': group_id,
+            'schedules': [_serie_para_json(c, com_proximas=True) for c in criadas],
+        }), 201
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Erro ao duplicar serie {schedule_id}: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 
