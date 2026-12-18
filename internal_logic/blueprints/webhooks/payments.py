@@ -203,6 +203,9 @@ def _process_payment_webhook_sync(gateway_type: str, data: dict) -> bool:
     elif gateway_type == 'supremuspay':
         dummy_credentials = {'api_key': 'dummy'}
 
+    elif gateway_type == 'tichupay':
+        dummy_credentials = {'api_key': 'dummy'}
+
     # 2. Instanciamento via Factory (Adapter Pattern)
     gateway_instance = GatewayFactory.create_gateway(gateway_type, dummy_credentials, use_adapter=True)
     if not gateway_instance:
