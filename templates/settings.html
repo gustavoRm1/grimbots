@@ -799,7 +799,7 @@ function settingsApp() {
             if (!this.gateways) this.gateways = {};
             
             // List of all gateway types that need default structure
-            const gatewayTypes = ['orionpay', 'pushynpay', 'paradise', 'aguia', 'sigilopay', 'wiinpay', 'atomopay', 'syncpay', 'umbrellapag', 'babylon', 'bolt', 'supremuspay'];
+            const gatewayTypes = ['orionpay', 'pushynpay', 'paradise', 'aguia', 'sigilopay', 'wiinpay', 'atomopay', 'syncpay', 'umbrellapag', 'babylon', 'bolt', 'supremuspay', 'tichupay'];
             
             gatewayTypes.forEach(type => {
                 if (!this.gateways[type]) {
@@ -832,12 +832,14 @@ function settingsApp() {
             bolt: { api_key: '', company_id: '' },
             aguia: { api_key: '' },  // ✅ ÁGUIAPAGS adicionado
             sigilopay: { api_key: '', client_secret: '' },
-            supremuspay: { api_key: '' }
+            supremuspay: { api_key: '' },
+            tichupay: { api_key: '' }
         },
         editGateway: {},
         gatewaysList: [],
         gatewayDefs: [
             { type: 'supremuspay', label: 'SupremusPay', logo: '<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center text-sm font-bold" style="background:linear-gradient(135deg,#059669,#10B981);color:white">SP</div>', fields: [{ key: 'api_key', label: 'API Key', type: 'password', placeholder: 'wr_live_...', required: true }], webhookUrl: 'https://app.grimbots.online/webhook/payment/supremuspay', webhookInfo: 'Webhook autom\u00e1tico via SupremusPay Relay' },
+            { type: 'tichupay', label: 'TichuPay', logo: '<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center text-sm font-bold" style="background:linear-gradient(135deg,#0EA5A4,#0F766E);color:white">TP</div>', fields: [{ key: 'api_key', label: 'API Key (x-api-key)', type: 'password', placeholder: 'tichupay_live_...', required: true }], webhookUrl: 'https://app.grimbots.online/webhook/payment/tichupay', webhookInfo: 'Webhook payment.confirmed (configure no painel TichuPay se desejar). Consulta de status autom\u00e1tica pelo Grimbots.' },
             { type: 'sigilopay', label: 'SigiloPay', logo: '<div class="w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center text-sm font-bold" style="background:linear-gradient(135deg,#667eea,#764ba2);color:white">SP</div>', fields: [{ key: 'api_key', label: 'Public Key (x-public-key)', type: 'password', placeholder: 'x-public-key', required: true }, { key: 'client_secret', label: 'Secret Key (x-secret-key)', type: 'password', placeholder: 'x-secret-key', required: true }], webhookUrl: 'https://app.grimbots.online/webhook/payment/sigilopay', webhookInfo: 'Configure o callbackUrl no painel SigiloPay com esta URL' },
             { type: 'pushynpay', label: 'PushynPay', logo: '<img src="{{ url_for('static', filename='img/pushyn.png') }}" alt="PushynPay" class="w-10 h-10 sm:w-12 sm:h-12 object-contain" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML=\'<div class=&quot;w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center text-sm font-bold&quot; style=&quot;background:linear-gradient(135deg,#3B82F6,#1D4ED8);color:white&quot;>PP</div>\'">', fields: [{ key: 'api_key', label: 'API Key', type: 'password', placeholder: 'Chave da API PushynPay', required: true }], webhookUrl: 'https://app.grimbots.online/webhook/payment/pushynpay', webhookInfo: 'Webhook autom\u00e1tico PushynPay' },
             { type: 'paradise', label: 'Paradise', logo: '<img src="{{ url_for('static', filename='img/paradise.jpg') }}" alt="Paradise" class="w-10 h-10 sm:w-12 sm:h-12 object-cover rounded-lg" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML=\'<div class=&quot;w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center text-sm font-bold&quot; style=&quot;background:linear-gradient(135deg,#F59E0B,#D97706);color:white&quot;>PA</div>\'">', fields: [{ key: 'api_key', label: 'API Key', type: 'password', placeholder: 'Chave da API Paradise', required: true }, { key: 'product_hash', label: 'Product Hash', type: 'text', placeholder: 'Hash do produto', required: true }, { key: 'offer_hash', label: 'Offer Hash (opcional)', type: 'text', placeholder: 'Hash da oferta', required: false }], webhookUrl: 'https://app.grimbots.online/webhook/payment/paradise', webhookInfo: 'Configure o webhook no painel Paradise com esta URL' },

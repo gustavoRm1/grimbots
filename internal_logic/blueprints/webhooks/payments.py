@@ -10,12 +10,14 @@ Webhooks Payment Blueprint - Versão Final (CTO Approved)
 
 import json
 import logging
+import os
 from datetime import datetime
 from typing import Optional
 from flask import Blueprint, request, jsonify
 from sqlalchemy import or_
 from internal_logic.core.extensions import limiter, csrf, db
 from internal_logic.core.models import Payment, Gateway, Bot, get_brazil_time, WebhookEvent
+from internal_logic.services.payment_gateway import build_gateway_credentials
 from gateways import GatewayFactory
 
 logger = logging.getLogger(__name__)
@@ -156,7 +158,12 @@ def payment_webhook(gateway_type):
 
     try:
         # Chama o processador síncrono para garantir o commit
-        success = _process_payment_webhook_sync(gateway_type, data)
+        success = _process_payment_webhook_sync(
+            gateway_type,
+            data,
+            raw_body=raw_body,
+            headers=dict(request.headers),
+        )
         
         if success:
             return jsonify({'status': 'processed', 'info': 'Payment updated successfully'}), 200
@@ -169,7 +176,95 @@ def payment_webhook(gateway_type):
         return jsonify({'error': 'Internal server error'}), 500
 
 
-def _process_payment_webhook_sync(gateway_type: str, data: dict) -> bool:
+def _verify_payment_webhook_authenticity(
+    gateway_type: str,
+    payment: Payment,
+    event_id: str,
+    raw_body: str = '',
+    headers: Optional[dict] = None,
+) -> bool:
+    """
+    Verifica autenticidade do webhook de pagamento antes de confirmar entrega:
+    1. Valida assinatura caso o gateway tenha webhook_secret configurado.
+    2. Confirma status 'paid' diretamente na API do gateway com as credenciais reais do usuário.
+    """
+    if os.environ.get('PAYMENT_WEBHOOK_TRUST_UNVERIFIED', '').lower() in {'1', 'true', 'yes'}:
+        return True
+
+    if not payment.bot:
+        logger.warning(f"[SECURITY] Payment {payment.id} sem bot associado; webhook recusado")
+        return False
+
+    gt = (gateway_type or '').strip().lower()
+    gateway_row = Gateway.query.filter_by(
+        user_id=payment.bot.user_id,
+        gateway_type=gt,
+        is_active=True,
+    ).first()
+    if not gateway_row:
+        logger.warning(
+            f"[SECURITY] Gateway ativo não encontrado para user={payment.bot.user_id} gateway={gt}; webhook recusado"
+        )
+        return False
+
+    credentials = build_gateway_credentials(gt, gateway_row)
+    real_gateway = GatewayFactory.create_gateway(gt, credentials, use_adapter=True)
+    if not real_gateway:
+        logger.warning(f"[SECURITY] Falha ao instanciar gateway real {gt}; webhook recusado")
+        return False
+
+    signature_verified = False
+    webhook_secret = getattr(gateway_row, 'webhook_secret', None)
+    if webhook_secret and hasattr(real_gateway, 'verify_webhook'):
+        try:
+            sig_header = ''
+            if headers:
+                sig_header = (
+                    headers.get('X-Webhook-Signature')
+                    or headers.get('X-Signature')
+                    or headers.get('X-Hub-Signature-256')
+                    or ''
+                )
+            if not real_gateway.verify_webhook(raw_body, sig_header):
+                logger.warning(f"[SECURITY] Assinatura inválida no webhook {gt} para payment {payment.id}")
+                return False
+            signature_verified = True
+        except Exception as sig_err:
+            logger.warning(f"[SECURITY] Erro ao verificar assinatura webhook {gt}: {sig_err}")
+            return False
+
+    tx_identifier = payment.gateway_transaction_id or event_id
+    if gt == 'paradise':
+        tx_identifier = payment.gateway_transaction_hash or payment.gateway_transaction_id or event_id
+
+    if not tx_identifier:
+        return signature_verified
+
+    try:
+        api_status = real_gateway.get_payment_status(str(tx_identifier))
+    except Exception as api_err:
+        logger.warning(f"[SECURITY] Falha ao consultar API {gt} para payment {payment.id}: {api_err}")
+        return signature_verified
+
+    if isinstance(api_status, dict) and api_status.get('status'):
+        api_norm = str(api_status.get('status')).strip().lower()
+        if api_norm in ('paid', 'approved', 'confirmed', 'completed'):
+            return True
+        logger.warning(
+            f"[SECURITY] Webhook {gt} recusado: payload informou pago, mas API retornou status='{api_norm}' "
+            f"(payment={payment.id})"
+        )
+        return False
+
+    return signature_verified
+
+
+def _process_payment_webhook_sync(
+    gateway_type: str,
+    data: dict,
+    raw_body: str = '',
+    headers: Optional[dict] = None,
+) -> bool:
     """
     Lógica de Processamento com Integridade Garantida.
     Usa busca robusta de pagamento com múltiplas estratégias de matching.
@@ -201,6 +296,9 @@ def _process_payment_webhook_sync(gateway_type: str, data: dict) -> bool:
     elif gateway_type == 'sigilopay':
         dummy_credentials = {'api_key': 'dummy', 'client_secret': 'dummy'}
     elif gateway_type == 'supremuspay':
+        dummy_credentials = {'api_key': 'dummy'}
+
+    elif gateway_type == 'tichupay':
         dummy_credentials = {'api_key': 'dummy'}
 
     # 2. Instanciamento via Factory (Adapter Pattern)
@@ -243,6 +341,14 @@ def _process_payment_webhook_sync(gateway_type: str, data: dict) -> bool:
             if payment.status == 'paid':
                 logger.info(f"[AUDIT] Pagamento {payment.id} já estava como PAID.")
                 return True
+
+            if not _verify_payment_webhook_authenticity(
+                gateway_type, payment, event_id, raw_body=raw_body, headers=headers
+            ):
+                logger.warning(
+                    f"🚫 [SECURITY] Confirmação recusada no webhook {gateway_type} para payment {payment.id}"
+                )
+                return False
 
             # 5. Processar Confirmação via Service (Centralizado)
             try:
