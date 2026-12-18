@@ -18,7 +18,6 @@ from .gateway_bolt import BoltGateway
 from .gateway_aguia import AguiaGateway
 from .gateway_sigilopay import SigiloPayGateway
 from .gateway_supremuspay import SupremusPayGateway
-from .gateway_tichupay import TichuPayGateway
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +44,6 @@ class GatewayFactory:
         'aguia': AguiaGateway,  # ÁguiaPags
         'sigilopay': SigiloPayGateway,  # SigiloPay
         'supremuspay': SupremusPayGateway,  # SupremusPay
-        'tichupay': TichuPayGateway,  # TichuPay
     }
     
     @classmethod
@@ -292,14 +290,6 @@ class GatewayFactory:
                 api_key = credentials.get('api_key')
                 if not api_key:
                     logger.error(f"❌ [Factory] SupremusPay requer api_key")
-                    return None
-                gateway = gateway_class(api_key=api_key)
-
-            elif gateway_type == 'tichupay':
-                # ✅ TichuPay requer: api_key (x-api-key)
-                api_key = credentials.get('api_key')
-                if not api_key:
-                    logger.error(f"❌ [Factory] TichuPay requer api_key")
                     return None
                 gateway = gateway_class(api_key=api_key)
             
