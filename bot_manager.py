@@ -2421,6 +2421,18 @@ class BotManager:
                         return None, None, None
                     ch, msg = t[0].lstrip('@'), str(t[1])
                     headers = {"User-Agent": "Mozilla/5.0"}
+
+                    def _dl_photo(img_url: str):
+                        try:
+                            ir = requests.get(img_url, timeout=15, headers=headers)
+                            if ir.status_code == 200 and ir.content and len(ir.content) > 1000:
+                                ct = (ir.headers.get('content-type') or '').lower()
+                                if 'image' in ct or len(ir.content) > 1000:
+                                    return ir.content
+                        except Exception:
+                            return None
+                        return None
+
                     # 1) /s/ embed (tem bloco por data-post quando existe)
                     try:
                         r0 = requests.get(f"https://t.me/s/{ch}/{msg}", timeout=10, headers=headers)
@@ -2434,11 +2446,13 @@ class BotManager:
                             vm = re.search(r'<video[^>]+src="(https://[^"]+)"', block)
                             pm = re.search(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'", block)
                             if has_photo and not has_video and pm:
-                                return pm.group(1).replace('&amp;', '&'), 'photo', None
+                                img_url = pm.group(1).replace('&amp;', '&')
+                                return img_url, 'photo', _dl_photo(img_url)
                             if has_video and vm:
                                 return vm.group(1).replace('&amp;', '&'), 'video', None
                             if pm and not vm:
-                                return pm.group(1).replace('&amp;', '&'), 'photo', None
+                                img_url = pm.group(1).replace('&amp;', '&')
+                                return img_url, 'photo', _dl_photo(img_url)
                             if vm:
                                 return vm.group(1).replace('&amp;', '&'), 'video', None
                     except Exception:
@@ -2454,13 +2468,7 @@ class BotManager:
                             oi = re.search(r'<meta property="og:image" content="([^"]+)"', html)
                             if oi:
                                 img_url = oi.group(1).replace('&amp;', '&')
-                                try:
-                                    ir = requests.get(img_url, timeout=15, headers=headers)
-                                    if ir.status_code == 200 and ir.content and len(ir.content) > 1000:
-                                        return img_url, 'photo', ir.content
-                                except Exception:
-                                    pass
-                                return img_url, 'photo', None
+                                return img_url, 'photo', _dl_photo(img_url)
                     except Exception:
                         pass
                     return None, None, None
