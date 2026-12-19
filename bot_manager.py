@@ -898,8 +898,16 @@ class BotManager:
                 # Configurar webhook real
                 webhook_url = f"{webhook_base}/webhook/telegram/{bot_id}"
                 url = f"https://api.telegram.org/bot{token}/setWebhook"
+                from internal_logic.blueprints.webhooks.telegram import get_telegram_webhook_secret
                 with self.messenger.telegram_http_semaphore:
-                    response = requests.post(url, json={'url': webhook_url}, timeout=10)
+                    response = requests.post(
+                        url,
+                        json={
+                            'url': webhook_url,
+                            'secret_token': get_telegram_webhook_secret(bot_id),
+                        },
+                        timeout=10,
+                    )
                 
                 if response.status_code == 200:
                     logger.info(f"Webhook configurado: {webhook_url}")
@@ -2393,72 +2401,159 @@ class BotManager:
                     caption_text = text[:CAPTION_LIMIT] if len(text) > CAPTION_LIMIT else text
 
                 # ✅ PASSO 1: ENVIAR MÍDIA (SEM caption se texto > 1024, COM caption se texto <= 1024)
-                if media_type == 'photo':
-                    url = f"{base_url}/sendPhoto"
-                    payload = {
-                        'chat_id': chat_id,
-                        'photo': media_url,
-                        'parse_mode': 'HTML'
-                    }
-                    if caption_text:
-                        payload['caption'] = caption_text
-                elif media_type == 'video':
-                    url = f"{base_url}/sendVideo"
-                    payload = {
-                        'chat_id': chat_id,
-                        'video': media_url,
-                        'parse_mode': 'HTML'
-                    }
-                    if caption_text:
-                        payload['caption'] = caption_text
-                elif media_type == 'audio':
-                    url = f"{base_url}/sendAudio"
-                    payload = {
-                        'chat_id': chat_id,
-                        'audio': media_url,
-                        'parse_mode': 'HTML'
-                    }
-                    if caption_text:
-                        payload['caption'] = caption_text
-                else:
-                    logger.warning(f"⚠️ Tipo de mídia desconhecido: {media_type}")
-                    all_success = False
-                    media_url = None  # Não enviar mídia inválida
+                def _parse_tme_link(u: str):
+                    # Suporta https://t.me/<canal>/<id> (público). Ignora /c/ (privado).
+                    try:
+                        m = re.match(r'^https?://(?:t\.me|telegram\.me)/([^/]+)/(\d+)/?$', (u or '').strip())
+                        if not m:
+                            return None
+                        username = m.group(1)
+                        if username.lower() == 'c':
+                            return None
+                        return ('@' + username, int(m.group(2)))
+                    except Exception:
+                        return None
 
-                if media_url:
-                    # ✅ Adicionar botões à mídia APENAS se texto <= 1024 (texto será caption)
-                    # Se texto > 1024, botões vão no texto separado
+                def _tg_ok(resp):
+                    try:
+                        return resp is not None and resp.status_code == 200 and resp.json().get('ok')
+                    except Exception:
+                        return False
+
+                def _tg_desc(resp):
+                    try:
+                        if resp is None:
+                            return 'sem resposta'
+                        j = resp.json()
+                        return str(j.get('description') or resp.text or '')
+                    except Exception:
+                        try:
+                            return (resp.text or '')[:200] if resp is not None else 'sem resposta'
+                        except Exception:
+                            return 'erro desconhecido'
+
+                def _is_media_type_mismatch(resp, tried_type: str):
+                    desc = (_tg_desc(resp) or '').lower()
+                    photo_hints = ['wrong type of the web page content', 'wrong file identifier', 'there is no photo', 'wrong remote file specified', 'image_process_failed', 'photo_invalid_dimensions', 'type of file mismatch', 'webpage_curl_failed']
+                    video_hints = ['wrong type of the web page content', 'wrong file identifier', 'there is no video', 'wrong remote file specified', 'wrong video', 'type of file mismatch', 'webpage_curl_failed']
+                    hints = photo_hints if tried_type == 'photo' else video_hints
+                    return any(h in desc for h in hints)
+
+                def _send_tme_copy(tme_from, tme_msg_id, cap):
+                    copy_url = f"{base_url}/copyMessage"
+                    copy_payload = {
+                        'chat_id': chat_id,
+                        'from_chat_id': tme_from,
+                        'message_id': tme_msg_id,
+                    }
+                    if cap:
+                        copy_payload['caption'] = cap
+                        copy_payload['parse_mode'] = 'HTML'
                     if inline_keyboard and not text_sent_separately:
-                        payload['reply_markup'] = {'inline_keyboard': inline_keyboard}
+                        copy_payload['reply_markup'] = {'inline_keyboard': inline_keyboard}
+                    return requests.post(copy_url, json=copy_payload, timeout=15)
 
-                    if media_type == 'video':
-                        response = self.send_video_safe(
-                            token=token,
-                            chat_id=chat_id,
+                def _send_media_by_type(mtype, cap):
+                    if mtype == 'photo':
+                        p = {'chat_id': chat_id, 'photo': media_url, 'parse_mode': 'HTML'}
+                        if cap:
+                            p['caption'] = cap
+                        if inline_keyboard and not text_sent_separately:
+                            p['reply_markup'] = {'inline_keyboard': inline_keyboard}
+                        return requests.post(f"{base_url}/sendPhoto", json=p, timeout=15), 'photo'
+                    if mtype == 'audio':
+                        p = {'chat_id': chat_id, 'audio': media_url, 'parse_mode': 'HTML'}
+                        if cap:
+                            p['caption'] = cap
+                        if inline_keyboard and not text_sent_separately:
+                            p['reply_markup'] = {'inline_keyboard': inline_keyboard}
+                        return requests.post(f"{base_url}/sendAudio", json=p, timeout=15), 'audio'
+                    # video (default)
+                    rm = {'inline_keyboard': inline_keyboard} if (inline_keyboard and not text_sent_separately) else None
+                    resp = self.send_video_safe(token=token, chat_id=chat_id, media_url=media_url, caption=cap, reply_markup=rm)
+                    return resp, 'video'
+
+                media_sent_ok = False
+                sent_media_type = media_type or 'video'
+                response = None
+                tme = _parse_tme_link(media_url)
+
+                # 1a) Link t.me público: copyMessage preserva o tipo real (foto/vídeo)
+                if tme and (media_type or 'video') in ('photo', 'video', None, ''):
+                    try:
+                        logger.info(f"🔗 Link t.me detectado ({tme[0]}/{tme[1]}) - tentando copyMessage...")
+                        copy_resp = _send_tme_copy(tme[0], tme[1], caption_text)
+                        if _tg_ok(copy_resp):
+                            response = copy_resp
+                            media_sent_ok = True
+                            logger.info("✅ Mídia enviada via copyMessage (t.me)")
+                        else:
+                            logger.warning(f"⚠️ copyMessage falhou ({_tg_desc(copy_resp)}) - tentando envio direto")
+                    except Exception as _e:
+                        logger.warning(f"⚠️ Erro no copyMessage t.me: {_e} - tentando envio direto")
+
+                # 1b) Envio direto por tipo + retry automático em mismatch foto<->vídeo
+                if not media_sent_ok:
+                    send_type = media_type if media_type in ('photo', 'video', 'audio') else 'video'
+                    response, sent_media_type = _send_media_by_type(send_type, caption_text)
+                    if not _tg_ok(response) and send_type in ('photo', 'video') and _is_media_type_mismatch(response, send_type):
+                        alt_type = 'video' if send_type == 'photo' else 'photo'
+                        logger.warning(f"⚠️ Mismatch de tipo ({send_type}) ao enviar mídia - tentando como {alt_type}...")
+                        response2, sent_media_type2 = _send_media_by_type(alt_type, caption_text)
+                        if _tg_ok(response2):
+                            response = response2
+                            sent_media_type = sent_media_type2
+                            media_sent_ok = True
+                            logger.info(f"✅ Mídia enviada após retry como {alt_type}")
+                        else:
+                            logger.error(f"❌ Falha ao enviar mídia (retry {alt_type}): {_tg_desc(response2)}")
+                    elif _tg_ok(response):
+                        media_sent_ok = True
+                    else:
+                        logger.error(f"❌ Falha ao enviar mídia: {_tg_desc(response)}")
+
+                if media_sent_ok and _tg_ok(response):
+                    logger.info(f"✅ Mídia enviada{' com caption' if caption_text else ' sem caption'} {'e botões' if inline_keyboard and not text_sent_separately else ''}")
+                    if bot_id:
+                        result_data = response.json()
+                        msg_id = str(result_data.get('result', {}).get('message_id', ''))
+                        self._save_outgoing_message(
+                            bot_id=bot_id, chat_id=chat_id,
+                            message_text=caption_text or None,
+                            message_type=sent_media_type or (media_type or 'photo'),
                             media_url=media_url,
-                            caption=caption_text,
-                            reply_markup=payload.get('reply_markup')
+                            message_id=msg_id
                         )
-                        if response is None:
-                            all_success = False
-                            response = type('obj', (object,), {'status_code': 0, 'json': lambda *_: {'ok': False}, 'text': 'send_video_safe failed'})()
-                    else:
-                        response = requests.post(url, json=payload, timeout=10)
-                    if response.status_code == 200 and response.json().get('ok'):
-                        logger.info(f"✅ Mídia enviada{' com caption' if caption_text else ' sem caption'} {'e botões' if inline_keyboard and not text_sent_separately else ''}")
-                        if bot_id:
-                            result_data = response.json()
-                            msg_id = str(result_data.get('result', {}).get('message_id', ''))
-                            self._save_outgoing_message(
-                                bot_id=bot_id, chat_id=chat_id,
-                                message_text=caption_text or None,
-                                message_type=media_type or 'photo',
-                                media_url=media_url,
-                                message_id=msg_id
-                            )
-                    else:
-                        logger.error(f"❌ Falha ao enviar mídia: {response.text}")
-                        all_success = False
+                else:
+                    logger.error(f"❌ Falha ao enviar mídia (final): {_tg_desc(response)}")
+                    all_success = False
+                    # ✅ FALLBACK CRÍTICO: se texto era caption (não enviado separado), envia texto+botões
+                    # para o lead NUNCA ficar sem a mensagem por falha/mismatch de mídia.
+                    if not text_sent_separately and text and text.strip():
+                        try:
+                            logger.warning("↩️ Fallback: enviando texto+botões sem mídia após falha da mídia...")
+                            fb_payload = {
+                                'chat_id': chat_id,
+                                'text': text,
+                                'parse_mode': 'HTML'
+                            }
+                            if inline_keyboard:
+                                fb_payload['reply_markup'] = {'inline_keyboard': inline_keyboard}
+                            fb_resp = requests.post(f"{base_url}/sendMessage", json=fb_payload, timeout=10)
+                            if _tg_ok(fb_resp):
+                                logger.info("✅ Fallback texto+botões enviado com sucesso")
+                                text_sent_separately = True  # evita reenvio no passo 2
+                                if bot_id:
+                                    fb_data = fb_resp.json()
+                                    fb_msg_id = str(fb_data.get('result', {}).get('message_id', ''))
+                                    self._save_outgoing_message(
+                                        bot_id=bot_id, chat_id=chat_id, message_text=text,
+                                        message_type='text', message_id=fb_msg_id
+                                    )
+                            else:
+                                logger.error(f"❌ Fallback texto também falhou: {_tg_desc(fb_resp)}")
+                        except Exception as _fb_e:
+                            logger.error(f"❌ Erro no fallback texto: {_fb_e}")
 
                     time.sleep(delay_between)  # ✅ Delay entre envios
 
