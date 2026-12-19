@@ -465,64 +465,187 @@ class BotMessenger:
     ) -> bool:
         """
         Envia mensagem com mídia opcional (foto, vídeo, áudio).
-        Se a mensagem for muito longa para a legenda, envia em duas partes.
-        
-        Args:
-            token: Token do bot
-            chat_id: ID do chat
-            message: Texto da mensagem
-            media_type: Tipo de mídia ('photo', 'video', 'audio') ou None
-            media_url: URL da mídia
-            reply_markup: Markup de botões opcional
-            
-        Returns:
-            bool: True se enviado com sucesso
+        - t.me público: copyMessage (preserva tipo real)
+        - resolve t.me p/ foto (og:image bytes) quando copyMessage falha
+        - retry foto<->vídeo em mismatch
+        - fallback para texto (nunca perder mensagem)
         """
         if not media_type or not media_url:
-            # Sem mídia, enviar só texto
             return self.send_message(token, chat_id, message, reply_markup)
-        
+
+        import re as _re
+
+        def _parse_tme(u: str):
+            m = _re.match(r'^https?://(?:t\.me|telegram\.me)/([^/]+)/(\d+)/?$', (u or '').strip())
+            if not m or m.group(1).lower() == 'c':
+                return None
+            return ('@' + m.group(1), int(m.group(2)))
+
+        def _ok(resp):
+            try:
+                if resp is None:
+                    return False
+                if hasattr(resp, 'status_code'):
+                    return resp.status_code == 200 and resp.json().get('ok', False)
+                return bool(resp)
+            except Exception:
+                return False
+
+        def _desc(resp):
+            try:
+                if resp is None:
+                    return 'sem resposta'
+                if hasattr(resp, 'json'):
+                    j = resp.json()
+                    return str(j.get('description') or getattr(resp, 'text', '') or '')
+                return str(resp)
+            except Exception:
+                return 'erro'
+
+        def _mismatch(resp, tried):
+            d = (_desc(resp) or '').lower()
+            hints = ['wrong type of the web page content', 'wrong file identifier', 'type of file mismatch',
+                     'webpage_curl_failed', 'wrong remote file specified', 'failed to get http url content',
+                     'there is no photo' if tried == 'photo' else 'there is no video']
+            return any(h in d for h in hints)
+
+        def _resolve_tme(u):
+            t = _parse_tme(u)
+            if not t:
+                return None, None, None
+            ch, msg = t[0].lstrip('@'), str(t[1])
+            headers = {'User-Agent': 'Mozilla/5.0'}
+            try:
+                r0 = requests.get(f"https://t.me/s/{ch}/{msg}", timeout=10, headers=headers)
+                if r0.status_code == 200:
+                    html = r0.text
+                    block_pat = _re.compile(r'data-post="' + _re.escape(ch) + r'/' + _re.escape(msg) + r'".*?(?=class="tgme_widget_message_wrap js-widget_message_wrap|class="tgme_widget_message_centered js-widget_message_centered|$)', _re.S)
+                    bm = block_pat.search(html)
+                    block = bm.group(0) if bm else ''
+                    has_video = ('tgme_widget_message_video_player' in block) or ('<video' in block and 'src=' in block)
+                    has_photo = 'tgme_widget_message_photo_wrap' in block
+                    vm = _re.search(r'<video[^>]+src="(https://[^"]+)"', block)
+                    pm = _re.search(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'", block)
+                    if has_photo and not has_video and pm:
+                        return pm.group(1).replace('&amp;', '&'), 'photo', None
+                    if has_video and vm:
+                        return vm.group(1).replace('&amp;', '&'), 'video', None
+                    if pm and not vm:
+                        return pm.group(1).replace('&amp;', '&'), 'photo', None
+                    if vm:
+                        return vm.group(1).replace('&amp;', '&'), 'video', None
+            except Exception:
+                pass
+            try:
+                r1 = requests.get(f"https://t.me/{ch}/{msg}", timeout=10, headers=headers)
+                if r1.status_code == 200:
+                    html = r1.text
+                    ov = _re.search(r'<meta property="og:video(?::url)?" content="([^"]+)"', html)
+                    if ov:
+                        return ov.group(1).replace('&amp;', '&'), 'video', None
+                    oi = _re.search(r'<meta property="og:image" content="([^"]+)"', html)
+                    if oi:
+                        img_url = oi.group(1).replace('&amp;', '&')
+                        try:
+                            ir = requests.get(img_url, timeout=15, headers=headers)
+                            if ir.status_code == 200 and ir.content and len(ir.content) > 1000:
+                                return img_url, 'photo', ir.content
+                        except Exception:
+                            pass
+                        return img_url, 'photo', None
+            except Exception:
+                pass
+            return None, None, None
+
         base_url = f"https://api.telegram.org/bot{token}"
-        
-        # Preparar caption (limitado pelo Telegram)
         caption_text = message[:1024] if len(message) > 1024 else message
-        
-        if media_type == 'photo':
-            if len(message) > 1500:
-                # Muito longo para caption, enviar separado
-                result = self.send_photo(token, chat_id, media_url, '', reply_markup)
-                if result:
-                    # Enviar texto em mensagem separada
+        long_text = len(message) > 1500
+        resolved_photo_bytes = None
+        send_url = media_url
+
+        tme = _parse_tme(media_url)
+        if tme and media_type in ('photo', 'video'):
+            try:
+                payload = {'chat_id': chat_id, 'from_chat_id': tme[0], 'message_id': tme[1]}
+                if not long_text and caption_text:
+                    payload['caption'] = caption_text
+                    payload['parse_mode'] = 'HTML'
+                if reply_markup:
+                    payload['reply_markup'] = json.dumps(reply_markup) if isinstance(reply_markup, dict) else reply_markup
+                with self.telegram_http_semaphore:
+                    r = requests.post(f"{base_url}/copyMessage", json=payload, timeout=15)
+                if _ok(r):
+                    if long_text:
+                        return self.send_message(token, chat_id, message)
+                    return True
+                logger.warning(f"⚠️ copyMessage(t.me) falhou: {_desc(r)} - tentando resolver mídia")
+            except Exception as e:
+                logger.warning(f"⚠️ copyMessage(t.me) erro: {e} - tentando resolver mídia")
+            real_url, real_kind, real_bytes = _resolve_tme(send_url)
+            if real_url and real_kind == 'photo':
+                media_type = 'photo'  # usa tipo real
+                if real_bytes:
+                    resolved_photo_bytes = real_bytes
+                else:
+                    send_url = real_url
+            elif real_kind == 'video':
+                # mantém URL t.me original para vídeo (Telegram aceita t.me; CDN mp4 pode expirar)
+                media_type = 'video'
+
+        def _send_as_resp(mtype, cap, rm):
+            if mtype == 'photo':
+                if resolved_photo_bytes:
+                    try:
+                        data = {'chat_id': str(chat_id), 'parse_mode': 'HTML'}
+                        if cap:
+                            data['caption'] = cap
+                        if rm:
+                            data['reply_markup'] = json.dumps(rm) if isinstance(rm, dict) else rm
+                        with self.telegram_http_semaphore:
+                            resp = requests.post(f"{base_url}/sendPhoto", data=data, files={'photo': ('photo.jpg', resolved_photo_bytes, 'image/jpeg')}, timeout=20)
+                        return _ok(resp), resp
+                    except Exception as e:
+                        return False, None
+                ok = self.send_photo(token, chat_id, send_url, cap, rm)
+                return ok, ok
+            if mtype == 'video':
+                resp = self.send_video(token, chat_id, send_url, cap, rm)
+                return _ok(resp), resp
+            if mtype == 'audio':
+                ok = self.send_audio(token, chat_id, send_url, cap, rm)
+                return ok, ok
+            return False, None
+
+        if media_type in ('photo', 'video'):
+            cap = '' if long_text else caption_text
+            ok, resp = _send_as_resp(media_type, cap, reply_markup)
+            if not ok and _mismatch(resp, media_type):
+                alt = 'video' if media_type == 'photo' else 'photo'
+                logger.warning(f"⚠️ Mismatch tipo {media_type}->{alt}, retentando...")
+                # ao alternar, se era foto por bytes não faz sentido alternar
+                if not (media_type == 'photo' and resolved_photo_bytes):
+                    ok2, _ = _send_as_resp(alt, cap, reply_markup)
+                    ok = ok2
+            if ok:
+                if long_text:
                     return self.send_message(token, chat_id, message)
-                return result
-            else:
-                return self.send_photo(token, chat_id, media_url, caption_text, reply_markup)
-        
-        elif media_type == 'video':
-            if len(message) > 1500:
-                # Enviar vídeo sem caption primeiro
-                response = self.send_video(token, chat_id, media_url, '', reply_markup)
-                if response and response.status_code == 200:
-                    # Enviar texto em mensagem separada
-                    return self.send_message(token, chat_id, message)
-                return response is not None and response.status_code == 200
-            else:
-                response = self.send_video(token, chat_id, media_url, caption_text, reply_markup)
-                return response is not None and response.status_code == 200
-        
-        elif media_type == 'audio':
-            if len(message) > 1500:
-                # Enviar áudio sem caption primeiro
-                result = self.send_audio(token, chat_id, media_url, '', reply_markup)
-                if result:
-                    return self.send_message(token, chat_id, message)
-                return result
-            else:
-                return self.send_audio(token, chat_id, media_url, caption_text, reply_markup)
-        
-        else:
-            logger.warning(f"⚠️ media_type desconhecido: {media_type!r} (enviando só texto)")
+                return True
+            logger.warning("↩️ Fallback: enviando texto sem mídia (mídia falhou)")
             return self.send_message(token, chat_id, message, reply_markup)
+
+        if media_type == 'audio':
+            if long_text:
+                result = self.send_audio(token, chat_id, send_url, '', reply_markup)
+                if result:
+                    return self.send_message(token, chat_id, message)
+                return self.send_message(token, chat_id, message, reply_markup)
+            ok = self.send_audio(token, chat_id, send_url, caption_text, reply_markup)
+            if ok:
+                return True
+            return self.send_message(token, chat_id, message, reply_markup)
+
+        logger.warning(f"⚠️ media_type desconhecido: {media_type!r} (enviando só texto)")
+        return self.send_message(token, chat_id, message, reply_markup)
     
     def send_chat_action(self, token: str, chat_id: str, action: str = 'typing') -> bool:
         """Envia status "digitando..." (ou outra ação) para o chat."""

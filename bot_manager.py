@@ -2414,6 +2414,57 @@ class BotManager:
                     except Exception:
                         return None
 
+                def _resolve_tme_media(u: str):
+                    """Resolve URL t.me pública para (real_url, kind, photo_bytes)."""
+                    t = _parse_tme_link(u)
+                    if not t:
+                        return None, None, None
+                    ch, msg = t[0].lstrip('@'), str(t[1])
+                    headers = {"User-Agent": "Mozilla/5.0"}
+                    # 1) /s/ embed (tem bloco por data-post quando existe)
+                    try:
+                        r0 = requests.get(f"https://t.me/s/{ch}/{msg}", timeout=10, headers=headers)
+                        if r0.status_code == 200:
+                            html = r0.text
+                            block_pat = re.compile(r'data-post="' + re.escape(ch) + r'/' + re.escape(msg) + r'".*?(?=class="tgme_widget_message_wrap js-widget_message_wrap|class="tgme_widget_message_centered js-widget_message_centered|$)', re.S)
+                            bm = block_pat.search(html)
+                            block = bm.group(0) if bm else ''
+                            has_video = ('tgme_widget_message_video_player' in block) or ('<video' in block and 'src=' in block)
+                            has_photo = 'tgme_widget_message_photo_wrap' in block
+                            vm = re.search(r'<video[^>]+src="(https://[^"]+)"', block)
+                            pm = re.search(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'", block)
+                            if has_photo and not has_video and pm:
+                                return pm.group(1).replace('&amp;', '&'), 'photo', None
+                            if has_video and vm:
+                                return vm.group(1).replace('&amp;', '&'), 'video', None
+                            if pm and not vm:
+                                return pm.group(1).replace('&amp;', '&'), 'photo', None
+                            if vm:
+                                return vm.group(1).replace('&amp;', '&'), 'video', None
+                    except Exception:
+                        pass
+                    # 2) página /t.me/<ch>/<msg> (og:image/og:video) - cobre posts que não aparecem no /s/
+                    try:
+                        r1 = requests.get(f"https://t.me/{ch}/{msg}", timeout=10, headers=headers)
+                        if r1.status_code == 200:
+                            html = r1.text
+                            ov = re.search(r'<meta property="og:video(?::url)?" content="([^"]+)"', html)
+                            if ov:
+                                return ov.group(1).replace('&amp;', '&'), 'video', None
+                            oi = re.search(r'<meta property="og:image" content="([^"]+)"', html)
+                            if oi:
+                                img_url = oi.group(1).replace('&amp;', '&')
+                                try:
+                                    ir = requests.get(img_url, timeout=15, headers=headers)
+                                    if ir.status_code == 200 and ir.content and len(ir.content) > 1000:
+                                        return img_url, 'photo', ir.content
+                                except Exception:
+                                    pass
+                                return img_url, 'photo', None
+                    except Exception:
+                        pass
+                    return None, None, None
+
                 def _tg_ok(resp):
                     try:
                         return resp is not None and resp.status_code == 200 and resp.json().get('ok')
@@ -2453,8 +2504,16 @@ class BotManager:
                         copy_payload['reply_markup'] = {'inline_keyboard': inline_keyboard}
                     return requests.post(copy_url, json=copy_payload, timeout=15)
 
-                def _send_media_by_type(mtype, cap):
+                def _send_media_by_type(mtype, cap, photo_bytes=None):
                     if mtype == 'photo':
+                        if photo_bytes:
+                            data = {'chat_id': str(chat_id), 'parse_mode': 'HTML'}
+                            if cap:
+                                data['caption'] = cap
+                            if inline_keyboard and not text_sent_separately:
+                                data['reply_markup'] = json.dumps({'inline_keyboard': inline_keyboard})
+                            files = {'photo': ('photo.jpg', photo_bytes, 'image/jpeg')}
+                            return requests.post(f"{base_url}/sendPhoto", data=data, files=files, timeout=20), 'photo'
                         p = {'chat_id': chat_id, 'photo': media_url, 'parse_mode': 'HTML'}
                         if cap:
                             p['caption'] = cap
@@ -2476,10 +2535,12 @@ class BotManager:
                 media_sent_ok = False
                 sent_media_type = media_type or 'video'
                 response = None
+                photo_bytes = None
                 tme = _parse_tme_link(media_url)
 
-                # 1a) Link t.me público: copyMessage preserva o tipo real (foto/vídeo)
+                # 1a) Link t.me público: tenta resolver mídia real (suporta foto e vídeo) + copyMessage
                 if tme and (media_type or 'video') in ('photo', 'video', None, ''):
+                    # tenta copyMessage (mais fiel quando funciona)
                     try:
                         logger.info(f"🔗 Link t.me detectado ({tme[0]}/{tme[1]}) - tentando copyMessage...")
                         copy_resp = _send_tme_copy(tme[0], tme[1], caption_text)
@@ -2488,14 +2549,42 @@ class BotManager:
                             media_sent_ok = True
                             logger.info("✅ Mídia enviada via copyMessage (t.me)")
                         else:
-                            logger.warning(f"⚠️ copyMessage falhou ({_tg_desc(copy_resp)}) - tentando envio direto")
+                            logger.warning(f"⚠️ copyMessage falhou ({_tg_desc(copy_resp)}) - resolvendo mídia t.me...")
                     except Exception as _e:
-                        logger.warning(f"⚠️ Erro no copyMessage t.me: {_e} - tentando envio direto")
+                        logger.warning(f"⚠️ Erro no copyMessage t.me: {_e} - resolvendo mídia t.me...")
+                    # fallback: resolve URL real da mídia (foto/vídeo) a partir da página pública
+                    if not media_sent_ok:
+                        try:
+                            real_url, real_kind, real_bytes = _resolve_tme_media(media_url)
+                            if real_url and real_kind in ('photo', 'video'):
+                                logger.info(f"🔎 t.me resolvido: tipo={real_kind} url={'bytes' if real_bytes else (real_url[:60]+'...')}")
+                                send_type = real_kind
+                                if real_kind == 'photo':
+                                    # FOTO: Telegram não aceita URL t.me; usar bytes (ou URL resolvida) 
+                                    if real_bytes:
+                                        photo_bytes = real_bytes
+                                    else:
+                                        media_url = real_url
+                                    response, sent_media_type = _send_media_by_type('photo', caption_text, photo_bytes=photo_bytes)
+                                    if _tg_ok(response):
+                                        media_sent_ok = True
+                                    else:
+                                        logger.warning(f"⚠️ Envio foto resolvida falhou ({_tg_desc(response)}) - tentando método direto")
+                                        photo_bytes = None
+                                else:
+                                    # VÍDEO: manter URL t.me original (Telegram aceita) / não usar CDN mp4 expirada
+                                    response, sent_media_type = _send_media_by_type('video', caption_text)
+                                    if _tg_ok(response):
+                                        media_sent_ok = True
+                                    else:
+                                        logger.warning(f"⚠️ Envio vídeo (t.me original) falhou ({_tg_desc(response)}) - tentando método direto")
+                        except Exception as _re:
+                            logger.warning(f"⚠️ Falha ao resolver mídia t.me: {_re}")
 
                 # 1b) Envio direto por tipo + retry automático em mismatch foto<->vídeo
                 if not media_sent_ok:
                     send_type = media_type if media_type in ('photo', 'video', 'audio') else 'video'
-                    response, sent_media_type = _send_media_by_type(send_type, caption_text)
+                    response, sent_media_type = _send_media_by_type(send_type, caption_text, photo_bytes=photo_bytes)
                     if not _tg_ok(response) and send_type in ('photo', 'video') and _is_media_type_mismatch(response, send_type):
                         alt_type = 'video' if send_type == 'photo' else 'photo'
                         logger.warning(f"⚠️ Mismatch de tipo ({send_type}) ao enviar mídia - tentando como {alt_type}...")
